@@ -1,5 +1,6 @@
 'use strict';
 
+const express = require('express');
 const { loadConfig } = require('./src/config');
 const { createSupabaseClient } = require('./src/supabase');
 const { createSessionStore } = require('./src/sessions');
@@ -26,14 +27,26 @@ async function startServer() {
   return { app, server, config, sessionStore, attendanceStore };
 }
 
+let exportedApp = null;
+
 if (require.main === module) {
   startServer().catch((err) => {
     console.error('Failed to start server:', err.message);
     process.exit(1);
   });
+} else {
+  // Export the Express app instance for Vercel's Express runtime
+  try {
+    exportedApp = buildApp().app;
+  } catch (err) {
+    console.error('Server initialization failed:', err.message);
+    exportedApp = express();
+    exportedApp.use((_req, res) => {
+      res.status(500).json({ error: err.message });
+    });
+  }
+  exportedApp.buildApp = buildApp;
+  exportedApp.startServer = startServer;
 }
 
-module.exports = {
-  buildApp,
-  startServer
-};
+module.exports = exportedApp || { buildApp, startServer };
