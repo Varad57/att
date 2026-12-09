@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Attendance QR</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container container-narrow">
+    <section class="card text-center">
+      <h1>Daily Attendance</h1>
+
+      <div id="closed-state">
+        <div class="alert alert-info">
+          Attendance is not open yet, this page will update automatically
+        </div>
+      </div>
+
+      <div id="open-state" class="hidden">
+        <p class="muted">Scan this QR with your phone to mark attendance</p>
+        <div class="qr-wrap">
+          <img id="qr-img" class="qr-image" src="" alt="Attendance QR Code">
+          <div id="countdown" class="countdown">Session ends in --:--</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const closedEl = document.getElementById('closed-state');
+      const openEl = document.getElementById('open-state');
+      const qrImgEl = document.getElementById('qr-img');
+      const countdownEl = document.getElementById('countdown');
+
+      let sessionEndsAtMs = null;
+
+      function formatRemaining(ms) {
+        const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        if (hours > 0) {
+          return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+        }
+        return `${pad(minutes)}:${pad(seconds)}`;
+      }
+
+      function showClosed() {
+        sessionEndsAtMs = null;
+        openEl.classList.add('hidden');
+        closedEl.classList.remove('hidden');
+      }
+
+      function updateCountdown() {
+        if (!sessionEndsAtMs) return;
+        const remaining = sessionEndsAtMs - Date.now();
+        if (remaining <= 0) {
+          showClosed();
+          return;
+        }
+        countdownEl.textContent = 'Session ends in ' + formatRemaining(remaining);
+      }
+
+      async function pollQr() {
+        try {
+          const res = await fetch('/api/qr', { cache: 'no-store' });
+          if (!res.ok) {
+            return;
+          }
+          const data = await res.json();
+          if (!data.open) {
+            showClosed();
+            return;
+          }
+          qrImgEl.src = data.qrDataUrl;
+          sessionEndsAtMs = Date.parse(data.sessionEndsAt);
+          closedEl.classList.add('hidden');
+          openEl.classList.remove('hidden');
+          updateCountdown();
+        } catch (_err) {
+          // Keep current state and retry on next poll interval
+        }
+      }
+
+      pollQr();
+      setInterval(pollQr, 10000);
+      setInterval(updateCountdown, 1000);
+    })();
+  </script>
+</body>
+</html>

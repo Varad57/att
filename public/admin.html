@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Attendance Admin</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <!-- Login View -->
+    <section id="login-view" class="card container-narrow" style="margin: 32px auto;">
+      <h1>Admin Login</h1>
+      <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+      <form id="login-form">
+        <div class="field">
+          <label for="admin-password">Admin Password</label>
+          <input id="admin-password" type="password" autocomplete="current-password" required>
+        </div>
+        <button id="login-btn" type="submit" class="btn btn-primary btn-block">Sign in</button>
+      </form>
+    </section>
+
+    <!-- Dashboard View -->
+    <section id="dashboard-view" class="hidden">
+      <div class="header-bar">
+        <h1>Attendance Admin</h1>
+        <div class="actions-row">
+          <button id="copy-link-btn" type="button" class="btn btn-secondary">Copy employee link</button>
+          <button id="logout-btn" type="button" class="btn btn-secondary">Logout</button>
+        </div>
+      </div>
+
+      <div id="dash-error" class="alert alert-error hidden" role="alert"></div>
+
+      <!-- Start Session Card -->
+      <section id="start-session-card" class="card">
+        <h2>Start Attendance Session</h2>
+        <form id="start-session-form">
+          <div class="form-grid">
+            <div class="field">
+              <label for="sess-minutes">Duration (minutes)</label>
+              <input id="sess-minutes" type="number" min="1" max="1440" step="1" required>
+            </div>
+            <div class="field">
+              <label for="sess-radius">Allowed Radius (m)</label>
+              <input id="sess-radius" type="number" min="1" step="1" required>
+            </div>
+            <div class="field">
+              <label for="sess-lat">Company Latitude</label>
+              <input id="sess-lat" type="number" min="-90" max="90" step="any" required>
+            </div>
+            <div class="field">
+              <label for="sess-lng">Company Longitude</label>
+              <input id="sess-lng" type="number" min="-180" max="180" step="any" required>
+            </div>
+          </div>
+          <div class="actions-row">
+            <button id="use-loc-btn" type="button" class="btn btn-secondary">Use my current location</button>
+            <button id="start-btn" type="submit" class="btn btn-primary">Start session</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Active Session Card -->
+      <section id="active-session-card" class="card hidden text-center">
+        <div class="header-bar" style="margin-bottom: 8px;">
+          <h2 style="margin: 0;">Active Session</h2>
+          <button id="end-session-btn" type="button" class="btn btn-danger">End session</button>
+        </div>
+        <p class="muted">Projector view — QR rotates every 30 seconds</p>
+        <div class="qr-wrap">
+          <img id="admin-qr-img" class="qr-image" src="" alt="Active Attendance QR">
+          <div id="admin-countdown" class="countdown">Session ends in --:--</div>
+        </div>
+      </section>
+
+      <!-- Export Card -->
+      <section class="card">
+        <h2>Export Excel</h2>
+        <div class="actions-row">
+          <div class="field" style="margin-bottom: 0; min-width: 170px;">
+            <input id="export-date" type="date" aria-label="Export date">
+          </div>
+          <label class="checkbox-label">
+            <input id="export-all" type="checkbox">
+            All dates
+          </label>
+          <button id="export-btn" type="button" class="btn btn-primary">Export Excel</button>
+        </div>
+      </section>
+
+      <!-- Live Attendance Table -->
+      <section class="card">
+        <div class="header-bar">
+          <h2 style="margin: 0;">Today's Check-ins</h2>
+          <span id="checkin-count" class="badge">0 check-ins</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Name</th>
+                <th>Distance (m)</th>
+                <th>Accuracy (m)</th>
+                <th>Latitude</th>
+                <th>Longitude</th>
+              </tr>
+            </thead>
+            <tbody id="attendance-tbody">
+              <tr>
+                <td colspan="6" class="muted">No check-ins yet today.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const loginView = document.getElementById('login-view');
+      const dashboardView = document.getElementById('dashboard-view');
+      const loginForm = document.getElementById('login-form');
+      const passwordInput = document.getElementById('admin-password');
+      const loginError = document.getElementById('login-error');
+      const dashError = document.getElementById('dash-error');
+
+      const copyLinkBtn = document.getElementById('copy-link-btn');
+      const logoutBtn = document.getElementById('logout-btn');
+
+      const startCard = document.getElementById('start-session-card');
+      const startForm = document.getElementById('start-session-form');
+      const minutesInput = document.getElementById('sess-minutes');
+      const radiusInput = document.getElementById('sess-radius');
+      const latInput = document.getElementById('sess-lat');
+      const lngInput = document.getElementById('sess-lng');
+      const useLocBtn = document.getElementById('use-loc-btn');
+      const startBtn = document.getElementById('start-btn');
+
+      const activeCard = document.getElementById('active-session-card');
+      const endSessionBtn = document.getElementById('end-session-btn');
+      const adminQrImg = document.getElementById('admin-qr-img');
+      const adminCountdown = document.getElementById('admin-countdown');
+
+      const exportDateInput = document.getElementById('export-date');
+      const exportAllCheckbox = document.getElementById('export-all');
+      const exportBtn = document.getElementById('export-btn');
+
+      const checkinCountEl = document.getElementById('checkin-count');
+      const tbodyEl = document.getElementById('attendance-tbody');
+
+      let activeSession = null;
+      let todayDate = '';
+      let qrInterval = null;
+      let attendanceInterval = null;
+      let countdownInterval = null;
+
+      function showDashError(msg) {
+        if (!msg) {
+          dashError.classList.add('hidden');
+          dashError.textContent = '';
+          return;
+        }
+        dashError.textContent = msg;
+        dashError.classList.remove('hidden');
+      }
+
+      function formatRemaining(ms) {
+        const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const pad = (n) => String(n).padStart(2, '0');
+        if (hours > 0) {
+          return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+        }
+        return `${pad(minutes)}:${pad(seconds)}`;
+      }
+
+      function updateCountdown() {
+        if (!activeSession) return;
+        const remaining = Date.parse(activeSession.endsAt) - Date.now();
+        if (remaining <= 0) {
+          setActiveSessionUI(null);
+          return;
+        }
+        adminCountdown.textContent = 'Session ends in ' + formatRemaining(remaining);
+      }
+
+      function setActiveSessionUI(session) {
+        activeSession = session;
+        if (session) {
+          startCard.classList.add('hidden');
+          activeCard.classList.remove('hidden');
+          updateCountdown();
+          refreshQr();
+        } else {
+          activeCard.classList.add('hidden');
+          startCard.classList.remove('hidden');
+          adminQrImg.src = '';
+        }
+      }
+
+      async function refreshQr() {
+        if (!activeSession) return;
+        try {
+          const res = await fetch('/api/qr', { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data.open) {
+            setActiveSessionUI(null);
+            return;
+          }
+          adminQrImg.src = data.qrDataUrl;
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      function renderRows(rows) {
+        checkinCountEl.textContent = rows.length + (rows.length === 1 ? ' check-in' : ' check-ins');
+        tbodyEl.textContent = '';
+        if (rows.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 6;
+          td.className = 'muted';
+          td.textContent = 'No check-ins yet today.';
+          tr.appendChild(td);
+          tbodyEl.appendChild(tr);
+          return;
+        }
+
+        for (const row of rows) {
+          const tr = document.createElement('tr');
+          const cells = [
+            row.time,
+            row.name,
+            row.distance,
+            row.accuracy,
+            row.latitude,
+            row.longitude
+          ];
+          for (const val of cells) {
+            const td = document.createElement('td');
+            td.textContent = String(val);
+            tr.appendChild(td);
+          }
+          tbodyEl.appendChild(tr);
+        }
+      }
+
+      async function refreshAttendance() {
+        if (!todayDate) return;
+        try {
+          const res = await fetch('/api/admin/attendance?date=' + encodeURIComponent(todayDate), {
+            cache: 'no-store'
+          });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          renderRows(data.rows || []);
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      function startPolling() {
+        stopPolling();
+        qrInterval = setInterval(refreshQr, 10000);
+        attendanceInterval = setInterval(refreshAttendance, 5000);
+        countdownInterval = setInterval(updateCountdown, 1000);
+      }
+
+      function stopPolling() {
+        if (qrInterval) clearInterval(qrInterval);
+        if (attendanceInterval) clearInterval(attendanceInterval);
+        if (countdownInterval) clearInterval(countdownInterval);
+        qrInterval = null;
+        attendanceInterval = null;
+        countdownInterval = null;
+      }
+
+      function showLogin() {
+        stopPolling();
+        dashboardView.classList.add('hidden');
+        loginView.classList.remove('hidden');
+      }
+
+      async function loadDashboard() {
+        showDashError('');
+        const res = await fetch('/api/admin/session', { cache: 'no-store' });
+        if (res.status === 401) {
+          showLogin();
+          return false;
+        }
+        if (!res.ok) {
+          showDashError('Failed to load admin session state.');
+          return false;
+        }
+        const data = await res.json();
+        todayDate = data.today;
+
+        minutesInput.value = data.defaults.minutes ?? 20;
+        radiusInput.value = data.defaults.radius ?? 100;
+        if (data.defaults.lat !== null && data.defaults.lat !== undefined) {
+          latInput.value = data.defaults.lat;
+        }
+        if (data.defaults.lng !== null && data.defaults.lng !== undefined) {
+          lngInput.value = data.defaults.lng;
+        }
+        if (!exportDateInput.value) {
+          exportDateInput.value = todayDate;
+        }
+
+        loginView.classList.add('hidden');
+        dashboardView.classList.remove('hidden');
+
+        setActiveSessionUI(data.activeSession);
+        await refreshAttendance();
+        startPolling();
+        return true;
+      }
+
+      loginForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        loginError.classList.add('hidden');
+        try {
+          const res = await fetch('/api/admin/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: passwordInput.value })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            loginError.textContent = data.error || 'Login failed';
+            loginError.classList.remove('hidden');
+            return;
+          }
+          passwordInput.value = '';
+          await loadDashboard();
+        } catch (_err) {
+          loginError.textContent = 'Network error while signing in.';
+          loginError.classList.remove('hidden');
+        }
+      });
+
+      logoutBtn.addEventListener('click', async () => {
+        await fetch('/api/admin/logout', { method: 'POST' });
+        showLogin();
+      });
+
+      copyLinkBtn.addEventListener('click', async () => {
+        const employeeUrl = window.location.origin + '/';
+        try {
+          await navigator.clipboard.writeText(employeeUrl);
+          const orig = copyLinkBtn.textContent;
+          copyLinkBtn.textContent = 'Copied!';
+          setTimeout(() => {
+            copyLinkBtn.textContent = orig;
+          }, 2000);
+        } catch (_err) {
+          window.prompt('Copy employee link:', employeeUrl);
+        }
+      });
+
+      useLocBtn.addEventListener('click', () => {
+        showDashError('');
+        if (!navigator.geolocation) {
+          showDashError('Geolocation is not supported in this browser.');
+          return;
+        }
+        useLocBtn.disabled = true;
+        useLocBtn.textContent = 'Getting location...';
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            latInput.value = pos.coords.latitude.toFixed(6);
+            lngInput.value = pos.coords.longitude.toFixed(6);
+            useLocBtn.disabled = false;
+            useLocBtn.textContent = 'Use my current location';
+          },
+          () => {
+            showDashError('Could not read your current location. Enter coordinates manually or allow location access.');
+            useLocBtn.disabled = false;
+            useLocBtn.textContent = 'Use my current location';
+          },
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+        );
+      });
+
+      startForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showDashError('');
+        startBtn.disabled = true;
+        try {
+          const res = await fetch('/api/admin/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              minutes: Number(minutesInput.value),
+              lat: Number(latInput.value),
+              lng: Number(lngInput.value),
+              radius: Number(radiusInput.value)
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not start session');
+            return;
+          }
+          setActiveSessionUI({ id: data.id, endsAt: data.endsAt });
+        } catch (_err) {
+          showDashError('Network error while starting session');
+        } finally {
+          startBtn.disabled = false;
+        }
+      });
+
+      endSessionBtn.addEventListener('click', async () => {
+        if (!activeSession) return;
+        showDashError('');
+        endSessionBtn.disabled = true;
+        try {
+          const res = await fetch(
+            '/api/admin/sessions/' + encodeURIComponent(activeSession.id) + '/end',
+            { method: 'POST' }
+          );
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            showDashError(data.error || 'Could not end session');
+            return;
+          }
+          setActiveSessionUI(null);
+        } catch (_err) {
+          showDashError('Network error while ending session');
+        } finally {
+          endSessionBtn.disabled = false;
+        }
+      });
+
+      exportAllCheckbox.addEventListener('change', () => {
+        exportDateInput.disabled = exportAllCheckbox.checked;
+      });
+
+      exportBtn.addEventListener('click', () => {
+        let url = '/api/admin/export';
+        if (!exportAllCheckbox.checked && exportDateInput.value) {
+          url += '?date=' + encodeURIComponent(exportDateInput.value);
+        }
+        window.location.href = url;
+      });
+
+      loadDashboard();
+    })();
+  </script>
+</body>
+</html>

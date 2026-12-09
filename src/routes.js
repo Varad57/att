@@ -1,0 +1,377 @@
+'use strict';
+
+const path = require('path');
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const rateLimit = require('express-rate-limit');
+const QRCode = require('qrcode');
+
+const { isValidCoords, haversineDistanceMeters } = require('./geo');
+const { getSlot, generateQrToken, verifyQrToken } = require('./token');
+const { getTodayDateString } = require('./excel');
+const {
+  ADMIN_COOKIE_NAME,
+  DEVICE_COOKIE_NAME,
+  ADMIN_TTL_MS,
+  DEVICE_COOKIE_TTL_MS,
+  verifyAdminPassword,
+  issueAdminToken,
+  requireAdmin,
+  issueDeviceDayToken,
+  hasValidDeviceDayCookie,
+  getCookieOptions
+} = require('./auth');
+
+const NAME_PATTERN = /^[\p{L}\p{M} .'-]+$/u;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function createLimiter(max, windowMs, enabled) {
+  if (!enabled) {
+    return (req, res, next) => next();
+  }
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      res.status(429).json({ error: 'Too many requests, please try again later' });
+    }
+  });
+}
+
+function resolveBaseUrl(req, config) {
+  if (config.publicBaseUrl) {
+    return config.publicBaseUrl;
+  }
+  const host = req.get('host');
+  return `${req.protocol}://${host}`;
+}
+
+function parseNumberField(value, fallback) {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+/**
+ * Create the configured Express application.
+ */
+function createApp(config, services, options = {}) {
+  const { sessionStore } = services;
+  const attendanceStore = services.attendanceStore || services.excelStore;
+  const enableRateLimit = options.disableRateLimit !== true;
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+    );
+    next();
+  });
+
+  app.use(express.json({ limit: '10kb' }));
+  app.use(cookieParser());
+
+  const publicDir = path.resolve(__dirname, '..', 'public');
+  app.use(express.static(publicDir));
+
+  const qrLimiter = createLimiter(60, 60 * 1000, enableRateLimit);
+  const attendanceLimiter = createLimiter(20, 60 * 1000, enableRateLimit);
+  const loginLimiter = createLimiter(5, 60 * 1000, enableRateLimit);
+
+  // Public: GET /api/qr
+  app.get('/api/qr', qrLimiter, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const nowMs = Date.now();
+      const session = await sessionStore.getActiveSession(nowMs);
+      if (!session) {
+        return res.json({ open: false });
+      }
+
+      const nowSeconds = Math.floor(nowMs / 1000);
+      const slot = getSlot(nowSeconds, config.qrRotateSeconds);
+      const token = generateQrToken(session.secret, session.id, slot);
+      const baseUrl = resolveBaseUrl(req, config);
+      const attendUrl = `${baseUrl}/attend.html?s=${encodeURIComponent(session.id)}&t=${encodeURIComponent(token)}`;
+      const qrDataUrl = await QRCode.toDataURL(attendUrl, { width: 360, margin: 2 });
+      const secondsLeft = Math.max(0, Math.ceil((Date.parse(session.endsAt) - nowMs) / 1000));
+
+      return res.json({
+        open: true,
+        qrDataUrl,
+        secondsLeft,
+        sessionEndsAt: session.endsAt
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Public: POST /api/attendance
+  app.post('/api/attendance', attendanceLimiter, async (req, res, next) => {
+    try {
+      const { sessionId, token, name, deviceId, lat, lng, accuracy } = req.body || {};
+
+      // 1. Name validation
+      const trimmedName = typeof name === 'string' ? name.trim() : '';
+      if (
+        trimmedName.length < 2 ||
+        trimmedName.length > 60 ||
+        !NAME_PATTERN.test(trimmedName)
+      ) {
+        return res.status(400).json({
+          error:
+            'Name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
+        });
+      }
+
+      // 2. Session exists and is open
+      const session = await sessionStore.getSessionById(sessionId);
+      if (!session || !sessionStore.isOpen(session)) {
+        return res.status(400).json({ error: 'Session is closed' });
+      }
+
+      // 3. Token is valid
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (!verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds)) {
+        return res.status(400).json({ error: 'QR expired, please scan again' });
+      }
+
+      // 4. lat and lng are valid numbers in range
+      if (!isValidCoords(lat, lng)) {
+        return res.status(400).json({ error: 'Invalid location coordinates' });
+      }
+
+      // 5. Reported GPS accuracy is at most MAX_ACCURACY_METERS
+      if (
+        typeof accuracy !== 'number' ||
+        !Number.isFinite(accuracy) ||
+        accuracy < 0 ||
+        accuracy > config.maxAccuracyMeters
+      ) {
+        return res.status(400).json({
+          error: 'Location is not accurate enough, move near a window or outdoors and try again'
+        });
+      }
+
+      // 6. Distance to company location is at most session radius
+      const distanceMeters = haversineDistanceMeters(lat, lng, session.lat, session.lng);
+      if (distanceMeters > session.radius) {
+        return res.status(403).json({
+          error: `You are ${Math.round(distanceMeters)} m away; you must be within ${session.radius} m`
+        });
+      }
+
+      // 7. One attendance per device per day (localStorage deviceId + signed httpOnly cookie)
+      const trimmedDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
+      if (!trimmedDeviceId || trimmedDeviceId.length > 100) {
+        return res.status(400).json({ error: 'Valid deviceId is required' });
+      }
+
+      const todayDate = getTodayDateString(config.timezone);
+      if (hasValidDeviceDayCookie(config.appSecret, req.cookies, todayDate)) {
+        return res.status(409).json({
+          error: 'Attendance already marked today from this device'
+        });
+      }
+
+      const result = await attendanceStore.appendAttendanceIfAllowed({
+        name: trimmedName,
+        lat,
+        lng,
+        distanceMeters,
+        accuracy,
+        deviceId: trimmedDeviceId,
+        sessionId: session.id
+      });
+
+      if (result.duplicate) {
+        return res.status(409).json({
+          error: 'Attendance already marked today from this device'
+        });
+      }
+
+      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date);
+      res.cookie(
+        DEVICE_COOKIE_NAME,
+        deviceToken,
+        getCookieOptions(DEVICE_COOKIE_TTL_MS, Boolean(req.secure))
+      );
+
+      return res.status(201).json({
+        ok: true,
+        row: {
+          date: result.row.date,
+          time: result.row.time,
+          name: result.row.name,
+          distance: result.row.distance
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin auth
+  app.post('/api/admin/login', loginLimiter, (req, res) => {
+    const { password } = req.body || {};
+    if (!verifyAdminPassword(password, config.adminPassword)) {
+      return res.status(401).json({ error: 'Invalid password' });
+    }
+    const token = issueAdminToken(config.appSecret);
+    res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(ADMIN_TTL_MS, Boolean(req.secure)));
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    res.clearCookie(ADMIN_COOKIE_NAME, getCookieOptions(undefined, Boolean(req.secure)));
+    return res.json({ ok: true });
+  });
+
+  const adminAuth = requireAdmin(config);
+
+  // Admin: current state helper for dashboard refresh
+  app.get('/api/admin/session', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const active = await sessionStore.getActiveSession();
+      return res.json({
+        activeSession: active
+          ? {
+              id: active.id,
+              startedAt: active.startedAt,
+              endsAt: active.endsAt,
+              minutes: active.minutes,
+              lat: active.lat,
+              lng: active.lng,
+              radius: active.radius
+            }
+          : null,
+        defaults: {
+          minutes: config.sessionMinutes,
+          lat: config.companyLat,
+          lng: config.companyLng,
+          radius: config.radiusMeters
+        },
+        today: getTodayDateString(config.timezone)
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin: start session
+  app.post('/api/admin/sessions', adminAuth, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const minutes = parseNumberField(body.minutes, config.sessionMinutes);
+      const lat = parseNumberField(body.lat, config.companyLat);
+      const lng = parseNumberField(body.lng, config.companyLng);
+      const radius = parseNumberField(body.radius, config.radiusMeters);
+
+      if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
+        return res.status(400).json({ error: 'Duration must be between 1 and 1440 minutes' });
+      }
+      if (!isValidCoords(lat, lng)) {
+        return res.status(400).json({ error: 'Valid company latitude and longitude are required' });
+      }
+      if (!Number.isFinite(radius) || radius <= 0) {
+        return res.status(400).json({ error: 'Allowed radius must be a positive number' });
+      }
+
+      const session = await sessionStore.startSession({ minutes, lat, lng, radius });
+      return res.status(201).json({
+        id: session.id,
+        endsAt: session.endsAt
+      });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: end session early
+  app.post('/api/admin/sessions/:id/end', adminAuth, async (req, res, next) => {
+    try {
+      const session = await sessionStore.endSession(req.params.id);
+      return res.json({
+        ok: true,
+        id: session.id,
+        endedAt: session.endedEarlyAt
+      });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: attendance JSON list
+  app.get('/api/admin/attendance', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      if (date && !DATE_PATTERN.test(date)) {
+        return res.status(400).json({ error: 'Invalid date format, expected YYYY-MM-DD' });
+      }
+      const rows = await attendanceStore.getRows({ date: date || undefined });
+      return res.json({ rows });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin: Excel export
+  app.get('/api/admin/export', adminAuth, async (req, res, next) => {
+    try {
+      const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      if (date && !DATE_PATTERN.test(date)) {
+        return res.status(400).json({ error: 'Invalid date format, expected YYYY-MM-DD' });
+      }
+      const buffer = await attendanceStore.exportBuffer({ date: date || undefined });
+      const filename = `attendance-${date || 'all'}.xlsx`;
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(buffer);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Body parser & generic error handler
+  app.use((err, req, res, _next) => {
+    if (err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request payload too large' });
+    }
+    if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+      return res.status(400).json({ error: 'Invalid JSON body' });
+    }
+    console.error('Unhandled server error:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}
+
+module.exports = {
+  createApp
+};

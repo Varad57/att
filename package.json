@@ -1,0 +1,22 @@
+{
+  "name": "qr-attendance-system",
+  "version": "1.0.0",
+  "description": "Lightweight QR Attendance System with geolocation verification and Excel export",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "qrcode": "^1.5.4"
+  }
+}
