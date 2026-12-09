@@ -44,13 +44,20 @@ function parseConfig(env = process.env) {
     throw new Error('APP_SECRET must be set and changed from the example value');
   }
 
-  const supabaseUrl = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.trim() : '';
+  const supabaseUrlRaw = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.trim() : '';
   if (
-    !supabaseUrl ||
-    supabaseUrl === EXAMPLE_SUPABASE_URL ||
-    !/^https?:\/\/.+/i.test(supabaseUrl)
+    !supabaseUrlRaw ||
+    supabaseUrlRaw === EXAMPLE_SUPABASE_URL ||
+    !/^https?:\/\/.+/i.test(supabaseUrlRaw)
   ) {
     throw new Error('SUPABASE_URL must be set to your Supabase project URL');
+  }
+  let supabaseUrl;
+  try {
+    // Strip accidental paths like /rest/v1 if copied from Supabase Data API settings
+    supabaseUrl = new URL(supabaseUrlRaw).origin;
+  } catch {
+    throw new Error('SUPABASE_URL must be a valid URL');
   }
 
   const supabaseServiceRoleKey =
@@ -77,7 +84,7 @@ function parseConfig(env = process.env) {
   return {
     adminPassword,
     appSecret,
-    supabaseUrl: supabaseUrl.replace(/\/+$/, ''),
+    supabaseUrl,
     supabaseServiceRoleKey,
     companyLat: parseOptionalCoord(env.COMPANY_LAT, 'COMPANY_LAT', -90, 90),
     companyLng: parseOptionalCoord(env.COMPANY_LNG, 'COMPANY_LNG', -180, 180),

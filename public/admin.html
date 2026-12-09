@@ -301,7 +301,14 @@
           return false;
         }
         if (!res.ok) {
-          showDashError('Failed to load admin session state.');
+          const errData = await res.json().catch(() => ({}));
+          const msg = errData.error || 'Failed to load admin session state (HTTP ' + res.status + ').';
+          if (!loginView.classList.contains('hidden')) {
+            loginError.textContent = msg;
+            loginError.classList.remove('hidden');
+          } else {
+            showDashError(msg);
+          }
           return false;
         }
         const data = await res.json();

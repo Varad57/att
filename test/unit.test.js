@@ -50,6 +50,7 @@ describe('config validation', () => {
   it('parses defaults and overrides cleanly', () => {
     const cfg = parseConfig({
       ...BASE_VALID_ENV,
+      SUPABASE_URL: 'https://abcdef.supabase.co/rest/v1',
       COMPANY_LAT: '28.6139',
       COMPANY_LNG: '77.2090'
     });
