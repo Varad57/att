@@ -58,7 +58,7 @@ Deploying to Vercel automatically gives you **HTTPS**, which solves phone GPS pe
 2. Import the project in **Vercel**:
    - **Framework Preset**: `Other`
    - **Build Command**: *(leave empty)*
-   - **Output Directory**: `public` *(or leave default — [`vercel.json`](vercel.json) rewrites `/api/*` to [`api/index.js`](api/index.js) and Vercel serves `public/` statically)*
+   - **Output Directory**: `public` *(or leave default — Vercel automatically detects [`server.js`](server.js) as an Express app and serves `public/` statically)*
 3. In Vercel **Project Settings → Environment Variables**, add:
    - `ADMIN_PASSWORD`
    - `APP_SECRET`
