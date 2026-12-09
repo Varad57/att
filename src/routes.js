@@ -12,7 +12,6 @@ const { getTodayDateString } = require('./excel');
 const {
   ADMIN_COOKIE_NAME,
   DEVICE_COOKIE_NAME,
-  ADMIN_TTL_MS,
   DEVICE_COOKIE_TTL_MS,
   verifyAdminPassword,
   issueAdminToken,
@@ -231,7 +230,7 @@ function createApp(config, services, options = {}) {
       return res.status(401).json({ error: 'Invalid password' });
     }
     const token = issueAdminToken(config.appSecret);
-    res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(ADMIN_TTL_MS, Boolean(req.secure)));
+    res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(undefined, Boolean(req.secure)));
     return res.json({ ok: true });
   });
 

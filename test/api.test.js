@@ -308,6 +308,8 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(loginRes.status, 200);
     assert.match(setCookie.toLowerCase(), /httponly/);
     assert.match(setCookie.toLowerCase(), /samesite=strict/);
+    assert.doesNotMatch(setCookie.toLowerCase(), /max-age=/);
+    assert.doesNotMatch(setCookie.toLowerCase(), /expires=/);
 
     const s1 = await fetch(`${baseUrl}/api/admin/sessions`, {
       method: 'POST',
