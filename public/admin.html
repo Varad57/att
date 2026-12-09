@@ -152,8 +152,10 @@
       const checkinCountEl = document.getElementById('checkin-count');
       const tbodyEl = document.getElementById('attendance-tbody');
 
+      const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
       let activeSession = null;
       let todayDate = '';
+      let employeeLink = DEFAULT_EMPLOYEE_LINK;
       let qrInterval = null;
       let attendanceInterval = null;
       let countdownInterval = null;
@@ -313,6 +315,7 @@
         }
         const data = await res.json();
         todayDate = data.today;
+        employeeLink = data.publicBaseUrl ? data.publicBaseUrl + '/' : DEFAULT_EMPLOYEE_LINK;
 
         minutesInput.value = data.defaults.minutes ?? 20;
         radiusInput.value = data.defaults.radius ?? 100;
@@ -364,7 +367,7 @@
       });
 
       copyLinkBtn.addEventListener('click', async () => {
-        const employeeUrl = window.location.origin + '/';
+        const employeeUrl = employeeLink;
         try {
           await navigator.clipboard.writeText(employeeUrl);
           const orig = copyLinkBtn.textContent;

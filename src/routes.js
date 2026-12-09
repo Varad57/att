@@ -265,6 +265,7 @@ function createApp(config, services, options = {}) {
           lng: config.companyLng,
           radius: config.radiusMeters
         },
+        publicBaseUrl: config.publicBaseUrl || '',
         today: getTodayDateString(config.timezone)
       });
     } catch (err) {
