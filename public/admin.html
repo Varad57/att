@@ -32,16 +32,13 @@
       </div>
 
       <div id="dash-error" class="alert alert-error hidden" role="alert"></div>
+      <div id="dash-success" class="alert alert-success hidden" role="status"></div>
 
-      <!-- Start Session Card -->
-      <section id="start-session-card" class="card">
-        <h2>Start Attendance Session</h2>
-        <form id="start-session-form">
+      <!-- Office Location Settings Card -->
+      <section class="card">
+        <h2>Office Location &amp; Radius</h2>
+        <form id="settings-form">
           <div class="form-grid">
-            <div class="field">
-              <label for="sess-minutes">Duration (minutes)</label>
-              <input id="sess-minutes" type="number" min="1" max="1440" step="1" required>
-            </div>
             <div class="field">
               <label for="sess-radius">Allowed Radius (m)</label>
               <input id="sess-radius" type="number" min="1" step="1" required>
@@ -57,21 +54,17 @@
           </div>
           <div class="actions-row">
             <button id="use-loc-btn" type="button" class="btn btn-secondary">Use my current location</button>
-            <button id="start-btn" type="submit" class="btn btn-primary">Start session</button>
+            <button id="save-settings-btn" type="submit" class="btn btn-primary">Save location</button>
           </div>
         </form>
       </section>
 
-      <!-- Active Session Card -->
-      <section id="active-session-card" class="card hidden text-center">
-        <div class="header-bar" style="margin-bottom: 8px;">
-          <h2 style="margin: 0;">Active Session</h2>
-          <button id="end-session-btn" type="button" class="btn btn-danger">End session</button>
-        </div>
-        <p class="muted">Projector view — QR rotates every 30 seconds</p>
+      <!-- Always-Open Live QR Card -->
+      <section id="qr-card" class="card hidden text-center">
+        <h2 style="margin-bottom: 6px;">Live Attendance QR</h2>
+        <p class="muted">Projector view — always open, QR rotates every 30 seconds</p>
         <div class="qr-wrap">
-          <img id="admin-qr-img" class="qr-image" src="" alt="Active Attendance QR">
-          <div id="admin-countdown" class="countdown">Session ends in --:--</div>
+          <img id="admin-qr-img" class="qr-image" src="" alt="Live Attendance QR">
         </div>
       </section>
 
@@ -127,23 +120,20 @@
       const passwordInput = document.getElementById('admin-password');
       const loginError = document.getElementById('login-error');
       const dashError = document.getElementById('dash-error');
+      const dashSuccess = document.getElementById('dash-success');
 
       const copyLinkBtn = document.getElementById('copy-link-btn');
       const logoutBtn = document.getElementById('logout-btn');
 
-      const startCard = document.getElementById('start-session-card');
-      const startForm = document.getElementById('start-session-form');
-      const minutesInput = document.getElementById('sess-minutes');
+      const settingsForm = document.getElementById('settings-form');
       const radiusInput = document.getElementById('sess-radius');
       const latInput = document.getElementById('sess-lat');
       const lngInput = document.getElementById('sess-lng');
       const useLocBtn = document.getElementById('use-loc-btn');
-      const startBtn = document.getElementById('start-btn');
+      const saveSettingsBtn = document.getElementById('save-settings-btn');
 
-      const activeCard = document.getElementById('active-session-card');
-      const endSessionBtn = document.getElementById('end-session-btn');
+      const qrCard = document.getElementById('qr-card');
       const adminQrImg = document.getElementById('admin-qr-img');
-      const adminCountdown = document.getElementById('admin-countdown');
 
       const exportDateInput = document.getElementById('export-date');
       const exportAllCheckbox = document.getElementById('export-all');
@@ -153,12 +143,10 @@
       const tbodyEl = document.getElementById('attendance-tbody');
 
       const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
-      let activeSession = null;
       let todayDate = '';
       let employeeLink = DEFAULT_EMPLOYEE_LINK;
       let qrInterval = null;
       let attendanceInterval = null;
-      let countdownInterval = null;
 
       function showDashError(msg) {
         if (!msg) {
@@ -166,57 +154,34 @@
           dashError.textContent = '';
           return;
         }
+        dashSuccess.classList.add('hidden');
         dashError.textContent = msg;
         dashError.classList.remove('hidden');
       }
 
-      function formatRemaining(ms) {
-        const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-        const hours = Math.floor(totalSeconds / 3600);
-        const minutes = Math.floor((totalSeconds % 3600) / 60);
-        const seconds = totalSeconds % 60;
-        const pad = (n) => String(n).padStart(2, '0');
-        if (hours > 0) {
-          return `${hours}:${pad(minutes)}:${pad(seconds)}`;
-        }
-        return `${pad(minutes)}:${pad(seconds)}`;
-      }
-
-      function updateCountdown() {
-        if (!activeSession) return;
-        const remaining = Date.parse(activeSession.endsAt) - Date.now();
-        if (remaining <= 0) {
-          setActiveSessionUI(null);
+      function showDashSuccess(msg) {
+        if (!msg) {
+          dashSuccess.classList.add('hidden');
+          dashSuccess.textContent = '';
           return;
         }
-        adminCountdown.textContent = 'Session ends in ' + formatRemaining(remaining);
-      }
-
-      function setActiveSessionUI(session) {
-        activeSession = session;
-        if (session) {
-          startCard.classList.add('hidden');
-          activeCard.classList.remove('hidden');
-          updateCountdown();
-          refreshQr();
-        } else {
-          activeCard.classList.add('hidden');
-          startCard.classList.remove('hidden');
-          adminQrImg.src = '';
-        }
+        dashError.classList.add('hidden');
+        dashSuccess.textContent = msg;
+        dashSuccess.classList.remove('hidden');
       }
 
       async function refreshQr() {
-        if (!activeSession) return;
         try {
           const res = await fetch('/api/qr', { cache: 'no-store' });
           if (!res.ok) return;
           const data = await res.json();
           if (!data.open) {
-            setActiveSessionUI(null);
+            qrCard.classList.add('hidden');
+            adminQrImg.src = '';
             return;
           }
           adminQrImg.src = data.qrDataUrl;
+          qrCard.classList.remove('hidden');
         } catch (_err) {
           // Ignore transient poll errors
         }
@@ -277,16 +242,13 @@
         stopPolling();
         qrInterval = setInterval(refreshQr, 10000);
         attendanceInterval = setInterval(refreshAttendance, 5000);
-        countdownInterval = setInterval(updateCountdown, 1000);
       }
 
       function stopPolling() {
         if (qrInterval) clearInterval(qrInterval);
         if (attendanceInterval) clearInterval(attendanceInterval);
-        if (countdownInterval) clearInterval(countdownInterval);
         qrInterval = null;
         attendanceInterval = null;
-        countdownInterval = null;
       }
 
       function showLogin() {
@@ -297,6 +259,7 @@
 
       async function loadDashboard() {
         showDashError('');
+        showDashSuccess('');
         const res = await fetch('/api/admin/session', { cache: 'no-store' });
         if (res.status === 401) {
           showLogin();
@@ -317,13 +280,13 @@
         todayDate = data.today;
         employeeLink = data.publicBaseUrl ? data.publicBaseUrl + '/' : DEFAULT_EMPLOYEE_LINK;
 
-        minutesInput.value = data.defaults.minutes ?? 20;
-        radiusInput.value = data.defaults.radius ?? 100;
-        if (data.defaults.lat !== null && data.defaults.lat !== undefined) {
-          latInput.value = data.defaults.lat;
+        const source = data.activeSession || data.defaults;
+        radiusInput.value = source.radius ?? 100;
+        if (source.lat !== null && source.lat !== undefined) {
+          latInput.value = source.lat;
         }
-        if (data.defaults.lng !== null && data.defaults.lng !== undefined) {
-          lngInput.value = data.defaults.lng;
+        if (source.lng !== null && source.lng !== undefined) {
+          lngInput.value = source.lng;
         }
         if (!exportDateInput.value) {
           exportDateInput.value = todayDate;
@@ -332,8 +295,7 @@
         loginView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
 
-        setActiveSessionUI(data.activeSession);
-        await refreshAttendance();
+        await Promise.all([refreshQr(), refreshAttendance()]);
         startPolling();
         return true;
       }
@@ -382,6 +344,7 @@
 
       useLocBtn.addEventListener('click', () => {
         showDashError('');
+        showDashSuccess('');
         if (!navigator.geolocation) {
           showDashError('Geolocation is not supported in this browser.');
           return;
@@ -404,16 +367,16 @@
         );
       });
 
-      startForm.addEventListener('submit', async (e) => {
+      settingsForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         showDashError('');
-        startBtn.disabled = true;
+        showDashSuccess('');
+        saveSettingsBtn.disabled = true;
         try {
-          const res = await fetch('/api/admin/sessions', {
-            method: 'POST',
+          const res = await fetch('/api/admin/settings', {
+            method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              minutes: Number(minutesInput.value),
               lat: Number(latInput.value),
               lng: Number(lngInput.value),
               radius: Number(radiusInput.value)
@@ -421,36 +384,15 @@
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            showDashError(data.error || 'Could not start session');
+            showDashError(data.error || 'Could not save location');
             return;
           }
-          setActiveSessionUI({ id: data.id, endsAt: data.endsAt });
+          showDashSuccess('Office location and radius updated.');
+          await refreshQr();
         } catch (_err) {
-          showDashError('Network error while starting session');
+          showDashError('Network error while saving location');
         } finally {
-          startBtn.disabled = false;
-        }
-      });
-
-      endSessionBtn.addEventListener('click', async () => {
-        if (!activeSession) return;
-        showDashError('');
-        endSessionBtn.disabled = true;
-        try {
-          const res = await fetch(
-            '/api/admin/sessions/' + encodeURIComponent(activeSession.id) + '/end',
-            { method: 'POST' }
-          );
-          if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            showDashError(data.error || 'Could not end session');
-            return;
-          }
-          setActiveSessionUI(null);
-        } catch (_err) {
-          showDashError('Network error while ending session');
-        } finally {
-          endSessionBtn.disabled = false;
+          saveSettingsBtn.disabled = false;
         }
       });
 

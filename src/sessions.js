@@ -2,6 +2,10 @@
 
 const crypto = require('crypto');
 
+const ALWAYS_OPEN_MINUTES = 52560000; // 100 years in minutes
+const ALWAYS_OPEN_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+
 function mapSessionRow(row) {
   if (!row) {
     return null;
@@ -68,7 +72,7 @@ function createSessionStore(supabase) {
     return mapSessionRow(data);
   }
 
-  async function startSession({ minutes, lat, lng, radius }) {
+  async function startSession({ minutes = ALWAYS_OPEN_MINUTES, lat, lng, radius }) {
     const nowMs = Date.now();
     const existing = await getActiveSession(nowMs);
     if (existing) {
@@ -77,11 +81,14 @@ function createSessionStore(supabase) {
       throw err;
     }
 
+    const durationMs =
+      minutes === ALWAYS_OPEN_MINUTES ? ALWAYS_OPEN_MS : minutes * 60 * 1000;
+
     const row = {
       id: crypto.randomBytes(12).toString('hex'),
       secret: crypto.randomBytes(32).toString('hex'),
       started_at: new Date(nowMs).toISOString(),
-      ends_at: new Date(nowMs + minutes * 60 * 1000).toISOString(),
+      ends_at: new Date(nowMs + durationMs).toISOString(),
       minutes,
       lat,
       lng,
@@ -99,6 +106,82 @@ function createSessionStore(supabase) {
       throw new Error(`Failed to start session: ${error.message}`);
     }
     return mapSessionRow(data);
+  }
+
+  /**
+   * Ensure an always-open session exists (auto-creating or extending an existing active session).
+   */
+  async function ensureActiveSession({ lat, lng, radius }, nowMs = Date.now()) {
+    const existing = await getActiveSession(nowMs);
+    if (existing) {
+      const remainingMs = Date.parse(existing.endsAt) - nowMs;
+      if (remainingMs < ONE_YEAR_MS) {
+        const { data, error } = await supabase
+          .from('sessions')
+          .update({
+            ends_at: new Date(nowMs + ALWAYS_OPEN_MS).toISOString(),
+            minutes: ALWAYS_OPEN_MINUTES
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+
+        if (error) {
+          throw new Error(`Failed to extend session: ${error.message}`);
+        }
+        return mapSessionRow(data);
+      }
+      return existing;
+    }
+
+    if (
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng)
+    ) {
+      return null;
+    }
+
+    return startSession({
+      minutes: ALWAYS_OPEN_MINUTES,
+      lat,
+      lng,
+      radius: typeof radius === 'number' && Number.isFinite(radius) && radius > 0 ? radius : 100
+    });
+  }
+
+  /**
+   * Update office location and radius on the always-open session (or create one if missing).
+   */
+  async function upsertAlwaysOpenSettings({ lat, lng, radius }, nowMs = Date.now()) {
+    const existing = await getActiveSession(nowMs);
+    if (existing) {
+      const { data, error } = await supabase
+        .from('sessions')
+        .update({
+          lat,
+          lng,
+          radius,
+          ends_at: new Date(nowMs + ALWAYS_OPEN_MS).toISOString(),
+          minutes: ALWAYS_OPEN_MINUTES
+        })
+        .eq('id', existing.id)
+        .select('*')
+        .single();
+
+      if (error) {
+        throw new Error(`Failed to update settings: ${error.message}`);
+      }
+      return mapSessionRow(data);
+    }
+
+    return startSession({
+      minutes: ALWAYS_OPEN_MINUTES,
+      lat,
+      lng,
+      radius
+    });
   }
 
   async function endSession(id) {
@@ -132,10 +215,13 @@ function createSessionStore(supabase) {
     getActiveSession,
     getSessionById,
     startSession,
+    ensureActiveSession,
+    upsertAlwaysOpenSettings,
     endSession
   };
 }
 
 module.exports = {
+  ALWAYS_OPEN_MINUTES,
   createSessionStore
 };

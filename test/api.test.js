@@ -71,19 +71,17 @@ describe('QR and attendance API (Supabase-backed)', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it('GET /api/qr returns {open:false} when closed and QR without secrets when open', async () => {
-    const closedRes = await fetch(`${baseUrl}/api/qr`);
-    assert.equal(closedRes.status, 200);
-    assert.equal(closedRes.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await closedRes.json(), { open: false });
-
-    const { cookie } = await loginAdmin(baseUrl);
-    const startRes = await fetch(`${baseUrl}/api/admin/sessions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ minutes: 20 })
-    });
-    assert.equal(startRes.status, 201);
+  it('GET /api/qr auto-opens always-open session without exposing secrets', async () => {
+    const noCoordsCtx = createTestContext({ COMPANY_LAT: '', COMPANY_LNG: '' });
+    const startedNoCoords = await noCoordsCtx.start({ disableRateLimit: true });
+    try {
+      const closedRes = await fetch(`${startedNoCoords.baseUrl}/api/qr`);
+      assert.equal(closedRes.status, 200);
+      assert.equal(closedRes.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await closedRes.json(), { open: false });
+    } finally {
+      await new Promise((resolve) => startedNoCoords.server.close(resolve));
+    }
 
     const openRes = await fetch(`${baseUrl}/api/qr`);
     assert.equal(openRes.status, 200);
@@ -91,6 +89,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
     const body = await openRes.json();
 
     assert.equal(body.open, true);
+    assert.equal(body.alwaysOpen, true);
     assert.ok(body.qrDataUrl.startsWith('data:image/png;base64,'));
     assert.equal(typeof body.secondsLeft, 'number');
     assert.ok(body.secondsLeft > 0);
@@ -297,7 +296,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal((await res.json()).error, 'Session is closed');
   });
 
-  it('handles admin auth, single active session, attendance table, and Excel export', async () => {
+  it('handles admin auth, location settings update, attendance table, and Excel export', async () => {
     const unauth = await fetch(`${baseUrl}/api/admin/attendance`);
     assert.equal(unauth.status, 401);
 
@@ -311,21 +310,22 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.doesNotMatch(setCookie.toLowerCase(), /max-age=/);
     assert.doesNotMatch(setCookie.toLowerCase(), /expires=/);
 
-    const s1 = await fetch(`${baseUrl}/api/admin/sessions`, {
-      method: 'POST',
+    const settingsRes = await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PUT',
       headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ minutes: 15, lat: 28.6139, lng: 77.209, radius: 100 })
+      body: JSON.stringify({ lat: 28.6139, lng: 77.209, radius: 150 })
     });
-    assert.equal(s1.status, 201);
-    const s1Data = await s1.json();
+    assert.equal(settingsRes.status, 200);
+    const settingsJson = await settingsRes.json();
+    assert.equal(settingsJson.ok, true);
+    assert.equal(settingsJson.session.radius, 150);
 
-    // Only one active session allowed at a time
-    const s2 = await fetch(`${baseUrl}/api/admin/sessions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ minutes: 15, lat: 28.6139, lng: 77.209, radius: 100 })
+    const sessionInfoRes = await fetch(`${baseUrl}/api/admin/session`, {
+      headers: { cookie }
     });
-    assert.equal(s2.status, 409);
+    assert.equal(sessionInfoRes.status, 200);
+    const sessionInfo = await sessionInfoRes.json();
+    assert.equal(sessionInfo.activeSession.radius, 150);
 
     const active = await ctx.sessionStore.getActiveSession();
     const tok = generateQrToken(active.secret, active.id, getSlot(Math.floor(Date.now() / 1000), 30));
@@ -374,12 +374,6 @@ describe('QR and attendance API (Supabase-backed)', () => {
     const emptyWb = new ExcelJS.Workbook();
     await emptyWb.xlsx.load(Buffer.from(await exportDate.arrayBuffer()));
     assert.equal(emptyWb.getWorksheet('Attendance').rowCount, 1);
-
-    const endRes = await fetch(`${baseUrl}/api/admin/sessions/${s1Data.id}/end`, {
-      method: 'POST',
-      headers: { cookie }
-    });
-    assert.equal(endRes.status, 200);
   });
 
   it('enforces rate limiting on login attempts even behind a proxy', async () => {

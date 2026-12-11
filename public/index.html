@@ -21,7 +21,7 @@
         <p class="muted">Scan this QR with your phone to mark attendance</p>
         <div class="qr-wrap">
           <img id="qr-img" class="qr-image" src="" alt="Attendance QR Code">
-          <div id="countdown" class="countdown">Session ends in --:--</div>
+          <div id="countdown" class="countdown">QR updates automatically every 30 seconds</div>
         </div>
       </div>
     </section>
@@ -35,6 +35,7 @@
       const countdownEl = document.getElementById('countdown');
 
       let sessionEndsAtMs = null;
+      let isAlwaysOpen = false;
 
       function formatRemaining(ms) {
         const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
@@ -50,11 +51,16 @@
 
       function showClosed() {
         sessionEndsAtMs = null;
+        isAlwaysOpen = false;
         openEl.classList.add('hidden');
         closedEl.classList.remove('hidden');
       }
 
       function updateCountdown() {
+        if (isAlwaysOpen) {
+          countdownEl.textContent = 'QR updates automatically every 30 seconds';
+          return;
+        }
         if (!sessionEndsAtMs) return;
         const remaining = sessionEndsAtMs - Date.now();
         if (remaining <= 0) {
@@ -76,7 +82,8 @@
             return;
           }
           qrImgEl.src = data.qrDataUrl;
-          sessionEndsAtMs = Date.parse(data.sessionEndsAt);
+          isAlwaysOpen = Boolean(data.alwaysOpen);
+          sessionEndsAtMs = isAlwaysOpen ? null : Date.parse(data.sessionEndsAt);
           closedEl.classList.add('hidden');
           openEl.classList.remove('hidden');
           updateCountdown();

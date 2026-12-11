@@ -94,7 +94,14 @@ function createApp(config, services, options = {}) {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const nowMs = Date.now();
-      const session = await sessionStore.getActiveSession(nowMs);
+      const session = await sessionStore.ensureActiveSession(
+        {
+          lat: config.companyLat,
+          lng: config.companyLng,
+          radius: config.radiusMeters
+        },
+        nowMs
+      );
       if (!session) {
         return res.json({ open: false });
       }
@@ -109,6 +116,7 @@ function createApp(config, services, options = {}) {
 
       return res.json({
         open: true,
+        alwaysOpen: true,
         qrDataUrl,
         secondsLeft,
         sessionEndsAt: session.endsAt
@@ -245,21 +253,23 @@ function createApp(config, services, options = {}) {
   app.get('/api/admin/session', adminAuth, async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const active = await sessionStore.getActiveSession();
+      const active = await sessionStore.ensureActiveSession({
+        lat: config.companyLat,
+        lng: config.companyLng,
+        radius: config.radiusMeters
+      });
       return res.json({
         activeSession: active
           ? {
               id: active.id,
               startedAt: active.startedAt,
               endsAt: active.endsAt,
-              minutes: active.minutes,
               lat: active.lat,
               lng: active.lng,
               radius: active.radius
             }
           : null,
         defaults: {
-          minutes: config.sessionMinutes,
           lat: config.companyLat,
           lng: config.companyLng,
           radius: config.radiusMeters
@@ -268,6 +278,39 @@ function createApp(config, services, options = {}) {
         today: getTodayDateString(config.timezone)
       });
     } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Admin: update office location and allowed radius for the always-open session
+  app.put('/api/admin/settings', adminAuth, async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const lat = parseNumberField(body.lat, config.companyLat);
+      const lng = parseNumberField(body.lng, config.companyLng);
+      const radius = parseNumberField(body.radius, config.radiusMeters);
+
+      if (!isValidCoords(lat, lng)) {
+        return res.status(400).json({ error: 'Valid company latitude and longitude are required' });
+      }
+      if (!Number.isFinite(radius) || radius <= 0) {
+        return res.status(400).json({ error: 'Allowed radius must be a positive number' });
+      }
+
+      const session = await sessionStore.upsertAlwaysOpenSettings({ lat, lng, radius });
+      return res.json({
+        ok: true,
+        session: {
+          id: session.id,
+          lat: session.lat,
+          lng: session.lng,
+          radius: session.radius
+        }
+      });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
       return next(err);
     }
   });
