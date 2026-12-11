@@ -134,20 +134,44 @@ function createSessionStore(supabase) {
       return existing;
     }
 
+    let effectiveLat = lat;
+    let effectiveLng = lng;
+    let effectiveRadius = radius;
+
     if (
-      typeof lat !== 'number' ||
-      typeof lng !== 'number' ||
-      !Number.isFinite(lat) ||
-      !Number.isFinite(lng)
+      typeof effectiveLat !== 'number' ||
+      typeof effectiveLng !== 'number' ||
+      !Number.isFinite(effectiveLat) ||
+      !Number.isFinite(effectiveLng)
     ) {
-      return null;
+      const { data: lastRow, error: lastErr } = await supabase
+        .from('sessions')
+        .select('*')
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (lastErr) {
+        throw new Error(`Failed to fetch previous session: ${lastErr.message}`);
+      }
+      if (!lastRow) {
+        return null;
+      }
+      effectiveLat = Number(lastRow.lat);
+      effectiveLng = Number(lastRow.lng);
+      effectiveRadius = Number(lastRow.radius);
     }
 
     return startSession({
       minutes: ALWAYS_OPEN_MINUTES,
-      lat,
-      lng,
-      radius: typeof radius === 'number' && Number.isFinite(radius) && radius > 0 ? radius : 100
+      lat: effectiveLat,
+      lng: effectiveLng,
+      radius:
+        typeof effectiveRadius === 'number' &&
+        Number.isFinite(effectiveRadius) &&
+        effectiveRadius > 0
+          ? effectiveRadius
+          : 100
     });
   }
 

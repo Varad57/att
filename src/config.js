@@ -92,6 +92,11 @@ function parseConfig(env = process.env) {
     sessionMinutes: parsePositiveNumber(env.SESSION_MINUTES, 'SESSION_MINUTES', 20),
     qrRotateSeconds: parsePositiveNumber(env.QR_ROTATE_SECONDS, 'QR_ROTATE_SECONDS', 30),
     maxAccuracyMeters: parsePositiveNumber(env.MAX_ACCURACY_METERS, 'MAX_ACCURACY_METERS', 100),
+    maxDailyPerDevice: parsePositiveNumber(
+      env.MAX_DAILY_ATTENDANCE_PER_DEVICE,
+      'MAX_DAILY_ATTENDANCE_PER_DEVICE',
+      4
+    ),
     timezone,
     port: parsePositiveNumber(env.PORT, 'PORT', 3000),
     publicBaseUrl

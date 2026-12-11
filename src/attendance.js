@@ -22,7 +22,7 @@ function mapAttendanceRow(row) {
 
 /**
  * Create an attendance store backed by the Supabase `attendance` table.
- * Uniqueness per (attendance_date, device_id) is enforced atomically in Postgres.
+ * Allows up to `entry.maxDaily` (default 4) marks per device per day in `timezone`.
  */
 function createAttendanceStore(supabase, timezone) {
   async function init() {
@@ -32,6 +32,24 @@ function createAttendanceStore(supabase, timezone) {
   async function appendAttendanceIfAllowed(entry) {
     const now = entry.timestamp ? new Date(entry.timestamp) : new Date();
     const { date, time } = formatInTimezone(now, timezone);
+    const deviceId = String(entry.deviceId);
+    const maxDaily =
+      typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
+
+    const { data: existingRows, error: countError } = await supabase
+      .from('attendance')
+      .select('id')
+      .eq('attendance_date', date)
+      .eq('device_id', deviceId);
+
+    if (countError) {
+      throw new Error(`Failed to check daily attendance count: ${countError.message}`);
+    }
+
+    const existingCount = Array.isArray(existingRows) ? existingRows.length : 0;
+    if (existingCount >= maxDaily) {
+      return { limitReached: true, date, count: existingCount };
+    }
 
     const payload = {
       attendance_date: date,
@@ -41,7 +59,7 @@ function createAttendanceStore(supabase, timezone) {
       longitude: Number(entry.lng.toFixed(6)),
       distance_m: Math.round(entry.distanceMeters),
       accuracy_m: Math.round(entry.accuracy),
-      device_id: String(entry.deviceId),
+      device_id: deviceId,
       session_id: String(entry.sessionId)
     };
 
@@ -53,12 +71,18 @@ function createAttendanceStore(supabase, timezone) {
 
     if (error) {
       if (error.code === '23505') {
-        return { duplicate: true, date };
+        throw new Error(
+          'Database constraint attendance_unique_device_per_day is still active; run ALTER TABLE in supabase/schema.sql'
+        );
       }
       throw new Error(`Failed to record attendance: ${error.message}`);
     }
 
-    return { duplicate: false, row: mapAttendanceRow(data) };
+    return {
+      limitReached: false,
+      dailyCount: existingCount + 1,
+      row: mapAttendanceRow(data)
+    };
   }
 
   async function getRows({ date } = {}) {

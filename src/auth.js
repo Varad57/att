@@ -39,20 +39,24 @@ function requireAdmin(config) {
   };
 }
 
-function issueDeviceDayToken(appSecret, dateStr) {
+function issueDeviceDayToken(appSecret, dateStr, count = 1) {
   return signPayload(appSecret, {
     type: 'device-day',
-    date: dateStr
+    date: dateStr,
+    count
   });
 }
 
-function hasValidDeviceDayCookie(appSecret, cookies, todayDateStr) {
+function getDeviceDayCookieCount(appSecret, cookies, todayDateStr) {
   const token = cookies && cookies[DEVICE_COOKIE_NAME];
   const payload = verifyPayload(appSecret, token);
-  if (!payload || payload.type !== 'device-day') {
-    return false;
+  if (!payload || payload.type !== 'device-day' || payload.date !== todayDateStr) {
+    return 0;
   }
-  return payload.date === todayDateStr;
+  if (typeof payload.count === 'number' && Number.isInteger(payload.count) && payload.count >= 0) {
+    return payload.count;
+  }
+  return 1;
 }
 
 function getCookieOptions(maxAge, secure = false) {
@@ -80,6 +84,6 @@ module.exports = {
   verifyAdminToken,
   requireAdmin,
   issueDeviceDayToken,
-  hasValidDeviceDayCookie,
+  getDeviceDayCookieCount,
   getCookieOptions
 };

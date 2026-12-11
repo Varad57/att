@@ -223,27 +223,33 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(res.status, 403);
     assert.match((await res.json()).error, /^You are \d+ m away; you must be within 100 m$/);
 
-    // Valid submission succeeds (201) and sets signed httpOnly SameSite=Strict cookie
-    res = await fetch(`${baseUrl}/api/attendance`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        sessionId: session.id,
-        token: validToken,
-        name: 'आरव शर्मा',
-        deviceId: 'dev-1',
-        lat: 28.614,
-        lng: 77.209,
-        accuracy: 12
-      })
-    });
-    assert.equal(res.status, 201);
-    const setCookie = res.headers.get('set-cookie') || '';
-    assert.match(setCookie.toLowerCase(), /httponly/);
-    assert.match(setCookie.toLowerCase(), /samesite=strict/);
-    const deviceCookie = setCookie.split(';')[0];
+    // Valid submissions succeed up to 4 times per day for a device (tracking cookie count too)
+    let deviceCookie = '';
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      res = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(deviceCookie ? { cookie: deviceCookie } : {})
+        },
+        body: JSON.stringify({
+          sessionId: session.id,
+          token: validToken,
+          name: 'आरव शर्मा',
+          deviceId: 'dev-1',
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 12
+        })
+      });
+      assert.equal(res.status, 201);
+      const setCookie = res.headers.get('set-cookie') || '';
+      assert.match(setCookie.toLowerCase(), /httponly/);
+      assert.match(setCookie.toLowerCase(), /samesite=strict/);
+      deviceCookie = setCookie.split(';')[0];
+    }
 
-    // Rule 7a: same deviceId without cookie -> 409 (via Postgres unique constraint 23505)
+    // Rule 7a: 5th attempt with same deviceId without cookie -> 409
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -258,9 +264,9 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(res.status, 409);
-    assert.equal((await res.json()).error, 'Attendance already marked today from this device');
+    assert.equal((await res.json()).error, 'Daily attendance limit (4) reached for this device');
 
-    // Rule 7b: new deviceId WITH cookie -> 409
+    // Rule 7b: 5th attempt with new deviceId (localStorage cleared) WITH cookie -> 409
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: deviceCookie },
@@ -275,7 +281,61 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(res.status, 409);
-    assert.equal((await res.json()).error, 'Attendance already marked today from this device');
+    assert.equal((await res.json()).error, 'Daily attendance limit (4) reached for this device');
+
+    // Also verify partial localStorage clear tracks cumulative count in cookie up to 4
+    let partialCookie = '';
+    for (let i = 1; i <= 2; i++) {
+      res = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(partialCookie ? { cookie: partialCookie } : {})
+        },
+        body: JSON.stringify({
+          sessionId: session.id,
+          token: validToken,
+          name: 'Partial User',
+          deviceId: 'dev-partial-a',
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 12
+        })
+      });
+      assert.equal(res.status, 201);
+      partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
+    }
+    for (let i = 3; i <= 4; i++) {
+      res = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: partialCookie },
+        body: JSON.stringify({
+          sessionId: session.id,
+          token: validToken,
+          name: 'Partial User',
+          deviceId: 'dev-partial-b',
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 12
+        })
+      });
+      assert.equal(res.status, 201);
+      partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
+    }
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: partialCookie },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Partial User',
+        deviceId: 'dev-partial-b',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
 
     // Closed early session rejects submissions
     await ctx.sessionStore.endSession(session.id);

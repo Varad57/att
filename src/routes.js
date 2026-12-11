@@ -17,7 +17,7 @@ const {
   issueAdminToken,
   requireAdmin,
   issueDeviceDayToken,
-  hasValidDeviceDayCookie,
+  getDeviceDayCookieCount,
   getCookieOptions
 } = require('./auth');
 
@@ -181,16 +181,17 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 7. One attendance per device per day (localStorage deviceId + signed httpOnly cookie)
+      // 7. Up to MAX_DAILY_ATTENDANCE_PER_DEVICE marks per device per day (localStorage deviceId + signed httpOnly cookie)
       const trimmedDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
       if (!trimmedDeviceId || trimmedDeviceId.length > 100) {
         return res.status(400).json({ error: 'Valid deviceId is required' });
       }
 
       const todayDate = getTodayDateString(config.timezone);
-      if (hasValidDeviceDayCookie(config.appSecret, req.cookies, todayDate)) {
+      const cookieCount = getDeviceDayCookieCount(config.appSecret, req.cookies, todayDate);
+      if (cookieCount >= config.maxDailyPerDevice) {
         return res.status(409).json({
-          error: 'Attendance already marked today from this device'
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
         });
       }
 
@@ -201,16 +202,18 @@ function createApp(config, services, options = {}) {
         distanceMeters,
         accuracy,
         deviceId: trimmedDeviceId,
-        sessionId: session.id
+        sessionId: session.id,
+        maxDaily: config.maxDailyPerDevice
       });
 
-      if (result.duplicate) {
+      if (result.limitReached) {
         return res.status(409).json({
-          error: 'Attendance already marked today from this device'
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
         });
       }
 
-      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date);
+      const nextCookieCount = Math.max(cookieCount + 1, result.dailyCount);
+      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date, nextCookieCount);
       res.cookie(
         DEVICE_COOKIE_NAME,
         deviceToken,

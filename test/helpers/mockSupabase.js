@@ -94,18 +94,6 @@ function createMockSupabase(config) {
 
       for (const item of items) {
         if (tableName === 'attendance') {
-          const dup = tables.attendance.some(
-            (r) => r.attendance_date === item.attendance_date && r.device_id === item.device_id
-          );
-          if (dup) {
-            return jsonResponse(
-              {
-                code: '23505',
-                message: 'duplicate key value violates unique constraint "attendance_unique_device_per_day"'
-              },
-              409
-            );
-          }
           const row = {
             id: nextAttendanceId++,
             created_at: new Date().toISOString(),

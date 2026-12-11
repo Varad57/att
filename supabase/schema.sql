@@ -27,12 +27,17 @@ create table if not exists public.attendance (
   accuracy_m integer not null,
   device_id text not null,
   session_id text not null references public.sessions(id) on delete cascade,
-  created_at timestamptz not null default now(),
-  constraint attendance_unique_device_per_day unique (attendance_date, device_id)
+  created_at timestamptz not null default now()
 );
+
+-- If migrating from an older schema that allowed only 1 row per device per day:
+alter table public.attendance drop constraint if exists attendance_unique_device_per_day;
 
 create index if not exists idx_attendance_date
   on public.attendance (attendance_date, id);
+
+create index if not exists idx_attendance_date_device
+  on public.attendance (attendance_date, device_id);
 
 -- Lock down direct client access; backend uses SUPABASE_SERVICE_ROLE_KEY.
 alter table public.sessions enable row level security;
