@@ -55,6 +55,7 @@ describe('attendance concurrency', () => {
             sessionId: session.id,
             token,
             name: `Employee ${String.fromCharCode(65 + (i % 26))} ${String.fromCharCode(65 + Math.floor(i / 26))}`,
+            punchType: 'in-time',
             deviceId: `device-${i}`,
             lat: 28.6139,
             lng: 77.209,

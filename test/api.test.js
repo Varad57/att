@@ -127,6 +127,20 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(res.status, 400);
     assert.match((await res.json()).error, /Name/);
 
+    // Rule 1b: missing/invalid punchType
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'nonexistent',
+        token: 'bad',
+        name: "Ángel O'Connor-Smith",
+        punchType: 'invalid-type'
+      })
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /in-time/);
+
     // Rule 2: session missing or closed
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
@@ -134,7 +148,8 @@ describe('QR and attendance API (Supabase-backed)', () => {
       body: JSON.stringify({
         sessionId: 'nonexistent',
         token: 'bad',
-        name: "Ángel O'Connor-Smith"
+        name: "Ángel O'Connor-Smith",
+        punchType: 'in-time'
       })
     });
     assert.equal(res.status, 400);
@@ -161,6 +176,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: '0000000000000000',
         name: 'Aarav Sharma',
+        punchType: 'in-time',
         deviceId: 'dev-1',
         lat: 999,
         lng: 999
@@ -177,6 +193,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Aarav Sharma',
+        punchType: 'in-time',
         deviceId: 'dev-1',
         lat: 95,
         lng: 77.209,
@@ -194,6 +211,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Aarav Sharma',
+        punchType: 'in-time',
         deviceId: 'dev-1',
         lat: 28.6139,
         lng: 77.209,
@@ -214,6 +232,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Aarav Sharma',
+        punchType: 'in-time',
         deviceId: 'dev-1',
         lat: 28.616,
         lng: 77.209,
@@ -223,9 +242,10 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(res.status, 403);
     assert.match((await res.json()).error, /^You are \d+ m away; you must be within 100 m$/);
 
-    // Valid submissions succeed up to 4 times per day for a device (tracking cookie count too)
+    // Valid submissions succeed for each of the 4 boxes once per day per device
+    const allTypes = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
     let deviceCookie = '';
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (const punchType of allTypes) {
       res = await fetch(`${baseUrl}/api/attendance`, {
         method: 'POST',
         headers: {
@@ -236,6 +256,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
           sessionId: session.id,
           token: validToken,
           name: 'आरव शर्मा',
+          punchType,
           deviceId: 'dev-1',
           lat: 28.614,
           lng: 77.209,
@@ -243,13 +264,15 @@ describe('QR and attendance API (Supabase-backed)', () => {
         })
       });
       assert.equal(res.status, 201);
+      const body = await res.json();
+      assert.equal(body.row.punchType, punchType);
       const setCookie = res.headers.get('set-cookie') || '';
       assert.match(setCookie.toLowerCase(), /httponly/);
       assert.match(setCookie.toLowerCase(), /samesite=strict/);
       deviceCookie = setCookie.split(';')[0];
     }
 
-    // Rule 7a: 5th attempt with same deviceId without cookie -> 409
+    // Rule 7a: repeating any type with same deviceId without cookie -> 409
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -257,6 +280,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Someone Else',
+        punchType: 'in-time',
         deviceId: 'dev-1',
         lat: 28.614,
         lng: 77.209,
@@ -264,9 +288,9 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(res.status, 409);
-    assert.equal((await res.json()).error, 'Daily attendance limit (4) reached for this device');
+    assert.equal((await res.json()).error, 'In Time attendance already marked today from this device');
 
-    // Rule 7b: 5th attempt with new deviceId (localStorage cleared) WITH cookie -> 409
+    // Rule 7b: new deviceId (localStorage cleared) WITH cookie -> 409
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: deviceCookie },
@@ -274,6 +298,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Someone Else',
+        punchType: 'out-time',
         deviceId: 'brand-new-device-id',
         lat: 28.614,
         lng: 77.209,
@@ -281,11 +306,11 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(res.status, 409);
-    assert.equal((await res.json()).error, 'Daily attendance limit (4) reached for this device');
+    assert.equal((await res.json()).error, 'Out Time attendance already marked today from this device');
 
-    // Also verify partial localStorage clear tracks cumulative count in cookie up to 4
+    // Also verify partial localStorage clear tracks marked types in cookie
     let partialCookie = '';
-    for (let i = 1; i <= 2; i++) {
+    for (const punchType of ['in-time', 'lunch-out-time']) {
       res = await fetch(`${baseUrl}/api/attendance`, {
         method: 'POST',
         headers: {
@@ -296,6 +321,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
           sessionId: session.id,
           token: validToken,
           name: 'Partial User',
+          punchType,
           deviceId: 'dev-partial-a',
           lat: 28.614,
           lng: 77.209,
@@ -305,7 +331,25 @@ describe('QR and attendance API (Supabase-backed)', () => {
       assert.equal(res.status, 201);
       partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
     }
-    for (let i = 3; i <= 4; i++) {
+    // Same type after clearing localStorage -> 409
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: partialCookie },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Partial User',
+        punchType: 'in-time',
+        deviceId: 'dev-partial-b',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
+
+    // Remaining types succeed with new deviceId
+    for (const punchType of ['lunch-in-time', 'out-time']) {
       res = await fetch(`${baseUrl}/api/attendance`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie: partialCookie },
@@ -313,6 +357,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
           sessionId: session.id,
           token: validToken,
           name: 'Partial User',
+          punchType,
           deviceId: 'dev-partial-b',
           lat: 28.614,
           lng: 77.209,
@@ -322,20 +367,6 @@ describe('QR and attendance API (Supabase-backed)', () => {
       assert.equal(res.status, 201);
       partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
     }
-    res = await fetch(`${baseUrl}/api/attendance`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: partialCookie },
-      body: JSON.stringify({
-        sessionId: session.id,
-        token: validToken,
-        name: 'Partial User',
-        deviceId: 'dev-partial-b',
-        lat: 28.614,
-        lng: 77.209,
-        accuracy: 12
-      })
-    });
-    assert.equal(res.status, 409);
 
     // Closed early session rejects submissions
     await ctx.sessionStore.endSession(session.id);
@@ -346,6 +377,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: session.id,
         token: validToken,
         name: 'Another Person',
+        punchType: 'in-time',
         deviceId: 'dev-2',
         lat: 28.614,
         lng: 77.209,
@@ -397,6 +429,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
         sessionId: active.id,
         token: tok,
         name: '-Formula Name',
+        punchType: 'lunch-out-time',
         deviceId: 'dev-export-1',
         lat: 28.6139,
         lng: 77.209,
@@ -408,6 +441,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(listRes.status, 200);
     const { rows } = await listRes.json();
     assert.equal(rows.length, 1);
+    assert.equal(rows[0].punchType, 'lunch-out-time');
     assert.equal(rows[0].name, "'-Formula Name");
 
     const exportAll = await fetch(`${baseUrl}/api/admin/export`, { headers: { cookie } });
@@ -421,7 +455,8 @@ describe('QR and attendance API (Supabase-backed)', () => {
     await wb.xlsx.load(buf);
     const ws = wb.getWorksheet('Attendance');
     assert.equal(ws.rowCount, 2);
-    assert.equal(ws.getRow(2).getCell(3).value, "'-Formula Name");
+    assert.equal(ws.getRow(2).getCell(3).value, 'lunch-out-time');
+    assert.equal(ws.getRow(2).getCell(4).value, "'-Formula Name");
 
     const exportDate = await fetch(`${baseUrl}/api/admin/export?date=2099-01-01`, {
       headers: { cookie }

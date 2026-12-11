@@ -125,6 +125,7 @@ describe('Excel formula-injection escaping and workbook styling', () => {
       {
         date: '2026-12-09',
         time: '11:55:00',
+        punchType: 'in-time',
         name: sanitizeForExcel('-Test User'),
         latitude: 28.6139,
         longitude: 77.209,
@@ -141,7 +142,8 @@ describe('Excel formula-injection escaping and workbook styling', () => {
     assert.ok(ws);
     assert.equal(ws.getRow(1).font.bold, true);
     assert.equal(ws.views[0].state, 'frozen');
-    assert.equal(ws.autoFilter, 'A1:I1');
-    assert.equal(ws.getRow(2).getCell(3).value, "'-Test User");
+    assert.equal(ws.autoFilter, 'A1:J1');
+    assert.equal(ws.getRow(2).getCell(3).value, 'in-time');
+    assert.equal(ws.getRow(2).getCell(4).value, "'-Test User");
   });
 });

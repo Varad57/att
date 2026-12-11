@@ -94,6 +94,7 @@
             <thead>
               <tr>
                 <th>Time</th>
+                <th>Type</th>
                 <th>Name</th>
                 <th>Distance (m)</th>
                 <th>Accuracy (m)</th>
@@ -103,7 +104,7 @@
             </thead>
             <tbody id="attendance-tbody">
               <tr>
-                <td colspan="6" class="muted">No check-ins yet today.</td>
+                <td colspan="7" class="muted">No check-ins yet today.</td>
               </tr>
             </tbody>
           </table>
@@ -187,13 +188,23 @@
         }
       }
 
+      function formatPunchType(type) {
+        const labels = {
+          'in-time': 'In Time',
+          'out-time': 'Out Time',
+          'lunch-out-time': 'Lunch Out Time',
+          'lunch-in-time': 'Lunch In Time'
+        };
+        return labels[type] || type || 'In Time';
+      }
+
       function renderRows(rows) {
         checkinCountEl.textContent = rows.length + (rows.length === 1 ? ' check-in' : ' check-ins');
         tbodyEl.textContent = '';
         if (rows.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 6;
+          td.colSpan = 7;
           td.className = 'muted';
           td.textContent = 'No check-ins yet today.';
           tr.appendChild(td);
@@ -205,6 +216,7 @@
           const tr = document.createElement('tr');
           const cells = [
             row.time,
+            formatPunchType(row.punchType),
             row.name,
             row.distance,
             row.accuracy,
@@ -351,19 +363,41 @@
         }
         useLocBtn.disabled = true;
         useLocBtn.textContent = 'Getting location...';
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            latInput.value = pos.coords.latitude.toFixed(6);
-            lngInput.value = pos.coords.longitude.toFixed(6);
-            useLocBtn.disabled = false;
-            useLocBtn.textContent = 'Use my current location';
-          },
-          () => {
+
+        function onSuccess(pos) {
+          latInput.value = pos.coords.latitude.toFixed(6);
+          lngInput.value = pos.coords.longitude.toFixed(6);
+          useLocBtn.disabled = false;
+          useLocBtn.textContent = 'Use my current location';
+        }
+
+        function onFinalError(err) {
+          if (err && err.code === err.PERMISSION_DENIED) {
+            showDashError('Location permission denied. Allow location access in your browser or enter coordinates manually.');
+          } else if (err && err.code === err.TIMEOUT) {
+            showDashError('Location request timed out. Enter coordinates manually or try again.');
+          } else {
             showDashError('Could not read your current location. Enter coordinates manually or allow location access.');
-            useLocBtn.disabled = false;
-            useLocBtn.textContent = 'Use my current location';
+          }
+          useLocBtn.disabled = false;
+          useLocBtn.textContent = 'Use my current location';
+        }
+
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err) => {
+            if (err && err.code === err.PERMISSION_DENIED) {
+              onFinalError(err);
+              return;
+            }
+            // Fallback for desktop browsers without GPS hardware
+            navigator.geolocation.getCurrentPosition(
+              onSuccess,
+              onFinalError,
+              { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
+            );
           },
-          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
         );
       });
 

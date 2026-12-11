@@ -6,10 +6,20 @@ const {
   exportRowsToBuffer
 } = require('./excel');
 
+const PUNCH_TYPES = ['in-time', 'out-time', 'lunch-out-time', 'lunch-in-time'];
+
+const PUNCH_LABELS = {
+  'in-time': 'In Time',
+  'out-time': 'Out Time',
+  'lunch-out-time': 'Lunch Out Time',
+  'lunch-in-time': 'Lunch In Time'
+};
+
 function mapAttendanceRow(row) {
   return {
     date: String(row.attendance_date),
     time: String(row.attendance_time),
+    punchType: String(row.punch_type || 'in-time'),
     name: String(row.name),
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
@@ -22,7 +32,7 @@ function mapAttendanceRow(row) {
 
 /**
  * Create an attendance store backed by the Supabase `attendance` table.
- * Allows up to `entry.maxDaily` (default 4) marks per device per day in `timezone`.
+ * Enforces each punch_type once per device per day (up to maxDaily = 4 per day).
  */
 function createAttendanceStore(supabase, timezone) {
   async function init() {
@@ -33,12 +43,13 @@ function createAttendanceStore(supabase, timezone) {
     const now = entry.timestamp ? new Date(entry.timestamp) : new Date();
     const { date, time } = formatInTimezone(now, timezone);
     const deviceId = String(entry.deviceId);
+    const punchType = String(entry.punchType || 'in-time');
     const maxDaily =
       typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
 
     const { data: existingRows, error: countError } = await supabase
       .from('attendance')
-      .select('id')
+      .select('id, punch_type')
       .eq('attendance_date', date)
       .eq('device_id', deviceId);
 
@@ -46,14 +57,18 @@ function createAttendanceStore(supabase, timezone) {
       throw new Error(`Failed to check daily attendance count: ${countError.message}`);
     }
 
-    const existingCount = Array.isArray(existingRows) ? existingRows.length : 0;
-    if (existingCount >= maxDaily) {
-      return { limitReached: true, date, count: existingCount };
+    const rowsToday = Array.isArray(existingRows) ? existingRows : [];
+    if (rowsToday.some((r) => r.punch_type === punchType)) {
+      return { duplicateType: true, date, punchType };
+    }
+    if (rowsToday.length >= maxDaily) {
+      return { limitReached: true, date, count: rowsToday.length };
     }
 
     const payload = {
       attendance_date: date,
       attendance_time: time,
+      punch_type: punchType,
       name: sanitizeForExcel(entry.name),
       latitude: Number(entry.lat.toFixed(6)),
       longitude: Number(entry.lng.toFixed(6)),
@@ -78,9 +93,12 @@ function createAttendanceStore(supabase, timezone) {
       throw new Error(`Failed to record attendance: ${error.message}`);
     }
 
+    const recordedTypes = [...new Set([...rowsToday.map((r) => r.punch_type), punchType])];
+
     return {
       limitReached: false,
-      dailyCount: existingCount + 1,
+      duplicateType: false,
+      recordedTypes,
       row: mapAttendanceRow(data)
     };
   }
@@ -116,5 +134,7 @@ function createAttendanceStore(supabase, timezone) {
 }
 
 module.exports = {
+  PUNCH_TYPES,
+  PUNCH_LABELS,
   createAttendanceStore
 };

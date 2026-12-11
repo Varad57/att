@@ -7,6 +7,7 @@ const SHEET_NAME = 'Attendance';
 const COLUMNS = [
   { header: 'Date', key: 'date', width: 14 },
   { header: 'Time', key: 'time', width: 12 },
+  { header: 'Type', key: 'punchType', width: 18 },
   { header: 'Name', key: 'name', width: 26 },
   { header: 'Latitude', key: 'latitude', width: 14 },
   { header: 'Longitude', key: 'longitude', width: 14 },
@@ -71,7 +72,7 @@ function configureWorksheet(sheet) {
   headerRow.commit();
 
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
-  sheet.autoFilter = 'A1:I1';
+  sheet.autoFilter = 'A1:J1';
 }
 
 function buildWorkbookFromRows(rows) {
@@ -82,6 +83,7 @@ function buildWorkbookFromRows(rows) {
     sheet.addRow({
       date: row.date,
       time: row.time,
+      punchType: row.punchType,
       name: row.name,
       latitude: row.latitude,
       longitude: row.longitude,

@@ -37,6 +37,28 @@
             >
           </div>
 
+          <div class="field">
+            <label>Select Attendance Type</label>
+            <div class="punch-grid" role="radiogroup" aria-label="Attendance Type">
+              <label class="punch-option">
+                <input type="radio" name="punchType" value="in-time">
+                <span class="punch-box">In Time</span>
+              </label>
+              <label class="punch-option">
+                <input type="radio" name="punchType" value="lunch-out-time">
+                <span class="punch-box">Lunch Out Time</span>
+              </label>
+              <label class="punch-option">
+                <input type="radio" name="punchType" value="lunch-in-time">
+                <span class="punch-box">Lunch In Time</span>
+              </label>
+              <label class="punch-option">
+                <input type="radio" name="punchType" value="out-time">
+                <span class="punch-box">Out Time</span>
+              </label>
+            </div>
+          </div>
+
           <button id="submit-btn" type="submit" class="btn btn-primary btn-block" disabled>
             Mark attendance
           </button>
@@ -59,6 +81,12 @@
     (function () {
       const DEVICE_ID_KEY = 'qr_attendance_device_id';
       const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
+      const PUNCH_LABELS = {
+        'in-time': 'In Time',
+        'out-time': 'Out Time',
+        'lunch-out-time': 'Lunch Out Time',
+        'lunch-in-time': 'Lunch In Time'
+      };
 
       const params = new URLSearchParams(window.location.search);
       const sessionId = params.get('s') || '';
@@ -73,6 +101,7 @@
       const errorBoxEl = document.getElementById('error-box');
       const formEl = document.getElementById('attend-form');
       const nameInput = document.getElementById('name-input');
+      const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
       const submitBtn = document.getElementById('submit-btn');
 
       let coords = null;
@@ -91,6 +120,11 @@
         return id;
       }
 
+      function getSelectedPunchType() {
+        const selected = punchInputs.find((input) => input.checked);
+        return selected ? selected.value : '';
+      }
+
       function showError(msg) {
         if (!msg) {
           errorBoxEl.classList.add('hidden');
@@ -106,7 +140,13 @@
       }
 
       function updateSubmitState() {
-        submitBtn.disabled = isSubmitting || !coords || !sessionId || !token || !isNameValid();
+        submitBtn.disabled =
+          isSubmitting ||
+          !coords ||
+          !sessionId ||
+          !token ||
+          !isNameValid() ||
+          !getSelectedPunchType();
       }
 
       function requestLocation() {
@@ -164,11 +204,19 @@
         updateSubmitState();
       });
 
+      for (const input of punchInputs) {
+        input.addEventListener('change', () => {
+          showError('');
+          updateSubmitState();
+        });
+      }
+
       retryBtn.addEventListener('click', requestLocation);
 
       formEl.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!coords || isSubmitting) return;
+        const punchType = getSelectedPunchType();
+        if (!coords || !punchType || isSubmitting) return;
 
         showError('');
         isSubmitting = true;
@@ -183,6 +231,7 @@
               sessionId,
               token,
               name: nameInput.value.trim(),
+              punchType,
               deviceId: getDeviceId(),
               lat: coords.lat,
               lng: coords.lng,
@@ -197,8 +246,9 @@
           }
 
           formView.classList.add('hidden');
+          const typeLabel = PUNCH_LABELS[data.row.punchType] || data.row.punchType;
           successDetails.textContent =
-            data.row.name + ' — ' + data.row.date + ' ' + data.row.time +
+            typeLabel + ' — ' + data.row.name + ' — ' + data.row.date + ' ' + data.row.time +
             ' (' + data.row.distance + ' m from office)';
           successView.classList.remove('hidden');
         } catch (_err) {

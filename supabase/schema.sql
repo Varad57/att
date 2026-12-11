@@ -20,6 +20,7 @@ create table if not exists public.attendance (
   id bigint generated always as identity primary key,
   attendance_date date not null,
   attendance_time text not null,
+  punch_type text not null check (punch_type in ('in-time', 'out-time', 'lunch-out-time', 'lunch-in-time')),
   name text not null,
   latitude double precision not null,
   longitude double precision not null,
@@ -30,8 +31,9 @@ create table if not exists public.attendance (
   created_at timestamptz not null default now()
 );
 
--- If migrating from an older schema that allowed only 1 row per device per day:
+-- Migration helpers if upgrading an existing attendance table:
 alter table public.attendance drop constraint if exists attendance_unique_device_per_day;
+alter table public.attendance add column if not exists punch_type text not null default 'in-time';
 
 create index if not exists idx_attendance_date
   on public.attendance (attendance_date, id);

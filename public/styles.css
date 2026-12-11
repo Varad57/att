@@ -336,3 +336,49 @@ th {
     font-size: 1.3rem;
   }
 }
+
+.punch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.punch-option {
+  position: relative;
+  display: block;
+  margin: 0;
+}
+
+.punch-option input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.punch-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 10px 8px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.92rem;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.punch-option input[type="radio"]:checked + .punch-box {
+  border-color: var(--primary);
+  background: var(--info-bg);
+  color: #1e40af;
+}
+
+.punch-option input[type="radio"]:focus-visible + .punch-box {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}

@@ -9,6 +9,7 @@ const QRCode = require('qrcode');
 const { isValidCoords, haversineDistanceMeters } = require('./geo');
 const { getSlot, generateQrToken, verifyQrToken } = require('./token');
 const { getTodayDateString } = require('./excel');
+const { PUNCH_TYPES, PUNCH_LABELS } = require('./attendance');
 const {
   ADMIN_COOKIE_NAME,
   DEVICE_COOKIE_NAME,
@@ -17,7 +18,7 @@ const {
   issueAdminToken,
   requireAdmin,
   issueDeviceDayToken,
-  getDeviceDayCookieCount,
+  getDeviceDayCookieTypes,
   getCookieOptions
 } = require('./auth');
 
@@ -129,7 +130,7 @@ function createApp(config, services, options = {}) {
   // Public: POST /api/attendance
   app.post('/api/attendance', attendanceLimiter, async (req, res, next) => {
     try {
-      const { sessionId, token, name, deviceId, lat, lng, accuracy } = req.body || {};
+      const { sessionId, token, name, punchType, deviceId, lat, lng, accuracy } = req.body || {};
 
       // 1. Name validation
       const trimmedName = typeof name === 'string' ? name.trim() : '';
@@ -141,6 +142,14 @@ function createApp(config, services, options = {}) {
         return res.status(400).json({
           error:
             'Name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
+        });
+      }
+
+      // 1b. Punch type validation
+      const normalizedPunchType = typeof punchType === 'string' ? punchType.trim() : '';
+      if (!PUNCH_TYPES.includes(normalizedPunchType)) {
+        return res.status(400).json({
+          error: 'Please select in-time, out-time, lunch-out-time, or lunch-in-time'
         });
       }
 
@@ -181,15 +190,20 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 7. Up to MAX_DAILY_ATTENDANCE_PER_DEVICE marks per device per day (localStorage deviceId + signed httpOnly cookie)
+      // 7. Each punch type once per device per day (up to MAX_DAILY_ATTENDANCE_PER_DEVICE per day)
       const trimmedDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
       if (!trimmedDeviceId || trimmedDeviceId.length > 100) {
         return res.status(400).json({ error: 'Valid deviceId is required' });
       }
 
       const todayDate = getTodayDateString(config.timezone);
-      const cookieCount = getDeviceDayCookieCount(config.appSecret, req.cookies, todayDate);
-      if (cookieCount >= config.maxDailyPerDevice) {
+      const cookieTypes = getDeviceDayCookieTypes(config.appSecret, req.cookies, todayDate);
+      if (cookieTypes.includes(normalizedPunchType)) {
+        return res.status(409).json({
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+        });
+      }
+      if (cookieTypes.length >= config.maxDailyPerDevice) {
         return res.status(409).json({
           error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
         });
@@ -197,6 +211,7 @@ function createApp(config, services, options = {}) {
 
       const result = await attendanceStore.appendAttendanceIfAllowed({
         name: trimmedName,
+        punchType: normalizedPunchType,
         lat,
         lng,
         distanceMeters,
@@ -206,14 +221,19 @@ function createApp(config, services, options = {}) {
         maxDaily: config.maxDailyPerDevice
       });
 
+      if (result.duplicateType) {
+        return res.status(409).json({
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+        });
+      }
       if (result.limitReached) {
         return res.status(409).json({
           error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
         });
       }
 
-      const nextCookieCount = Math.max(cookieCount + 1, result.dailyCount);
-      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date, nextCookieCount);
+      const nextCookieTypes = [...new Set([...cookieTypes, ...result.recordedTypes])];
+      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date, nextCookieTypes);
       res.cookie(
         DEVICE_COOKIE_NAME,
         deviceToken,
@@ -225,6 +245,7 @@ function createApp(config, services, options = {}) {
         row: {
           date: result.row.date,
           time: result.row.time,
+          punchType: result.row.punchType,
           name: result.row.name,
           distance: result.row.distance
         }
