@@ -91,6 +91,7 @@
       const params = new URLSearchParams(window.location.search);
       const sessionId = params.get('s') || '';
       const token = params.get('t') || '';
+      const preselectedType = params.get('p') || '';
 
       const formView = document.getElementById('form-view');
       const successView = document.getElementById('success-view');
@@ -259,6 +260,13 @@
           updateSubmitState();
         }
       });
+
+      if (preselectedType) {
+        const matched = punchInputs.find((input) => input.value === preselectedType);
+        if (matched) {
+          matched.checked = true;
+        }
+      }
 
       if (!sessionId || !token) {
         showError('Invalid QR link. Please scan the attendance QR code again.');

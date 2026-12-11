@@ -83,7 +83,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
       await new Promise((resolve) => startedNoCoords.server.close(resolve));
     }
 
-    const openRes = await fetch(`${baseUrl}/api/qr`);
+    const openRes = await fetch(`${baseUrl}/api/qr?p=lunch-out-time`);
     assert.equal(openRes.status, 200);
     assert.equal(openRes.headers.get('cache-control'), 'no-store');
     const body = await openRes.json();

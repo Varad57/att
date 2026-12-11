@@ -18,6 +18,28 @@
       </div>
 
       <div id="open-state" class="hidden">
+        <div class="field" style="text-align: left; margin-top: 8px;">
+          <label>Select Attendance Type</label>
+          <div class="punch-grid" role="radiogroup" aria-label="Attendance Type">
+            <label class="punch-option">
+              <input type="radio" name="punchType" value="in-time">
+              <span class="punch-box">In Time</span>
+            </label>
+            <label class="punch-option">
+              <input type="radio" name="punchType" value="lunch-out-time">
+              <span class="punch-box">Lunch Out Time</span>
+            </label>
+            <label class="punch-option">
+              <input type="radio" name="punchType" value="lunch-in-time">
+              <span class="punch-box">Lunch In Time</span>
+            </label>
+            <label class="punch-option">
+              <input type="radio" name="punchType" value="out-time">
+              <span class="punch-box">Out Time</span>
+            </label>
+          </div>
+        </div>
+
         <p class="muted">Scan this QR with your phone to mark attendance</p>
         <div class="qr-wrap">
           <img id="qr-img" class="qr-image" src="" alt="Attendance QR Code">
@@ -33,9 +55,15 @@
       const openEl = document.getElementById('open-state');
       const qrImgEl = document.getElementById('qr-img');
       const countdownEl = document.getElementById('countdown');
+      const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
 
       let sessionEndsAtMs = null;
       let isAlwaysOpen = false;
+
+      function getSelectedPunchType() {
+        const selected = punchInputs.find((input) => input.checked);
+        return selected ? selected.value : '';
+      }
 
       function formatRemaining(ms) {
         const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
@@ -72,7 +100,11 @@
 
       async function pollQr() {
         try {
-          const res = await fetch('/api/qr', { cache: 'no-store' });
+          const punchType = getSelectedPunchType();
+          const url = punchType
+            ? '/api/qr?p=' + encodeURIComponent(punchType)
+            : '/api/qr';
+          const res = await fetch(url, { cache: 'no-store' });
           if (!res.ok) {
             return;
           }
@@ -90,6 +122,10 @@
         } catch (_err) {
           // Keep current state and retry on next poll interval
         }
+      }
+
+      for (const input of punchInputs) {
+        input.addEventListener('change', pollQr);
       }
 
       pollQr();

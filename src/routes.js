@@ -111,7 +111,11 @@ function createApp(config, services, options = {}) {
       const slot = getSlot(nowSeconds, config.qrRotateSeconds);
       const token = generateQrToken(session.secret, session.id, slot);
       const baseUrl = resolveBaseUrl(req, config);
-      const attendUrl = `${baseUrl}/attend.html?s=${encodeURIComponent(session.id)}&t=${encodeURIComponent(token)}`;
+      const requestedType = typeof req.query.p === 'string' ? req.query.p.trim() : '';
+      const punchParam = PUNCH_TYPES.includes(requestedType)
+        ? `&p=${encodeURIComponent(requestedType)}`
+        : '';
+      const attendUrl = `${baseUrl}/attend.html?s=${encodeURIComponent(session.id)}&t=${encodeURIComponent(token)}${punchParam}`;
       const qrDataUrl = await QRCode.toDataURL(attendUrl, { width: 360, margin: 2 });
       const secondsLeft = Math.max(0, Math.ceil((Date.parse(session.endsAt) - nowMs) / 1000));
 
