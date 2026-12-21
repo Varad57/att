@@ -176,7 +176,7 @@ function createSessionStore(supabase) {
   }
 
   /**
-   * Update office location and radius on the always-open session (or create one if missing).
+   * Update office location and radius on all open sessions (or create one if missing).
    */
   async function upsertAlwaysOpenSettings({ lat, lng, radius }, nowMs = Date.now()) {
     const existing = await getActiveSession(nowMs);
@@ -190,14 +190,15 @@ function createSessionStore(supabase) {
           ends_at: new Date(nowMs + ALWAYS_OPEN_MS).toISOString(),
           minutes: ALWAYS_OPEN_MINUTES
         })
-        .eq('id', existing.id)
-        .select('*')
-        .single();
+        .is('ended_early_at', null)
+        .select('*');
 
       if (error) {
         throw new Error(`Failed to update settings: ${error.message}`);
       }
-      return mapSessionRow(data);
+      const rows = Array.isArray(data) ? data : [data];
+      const updated = rows.find((r) => r && r.id === existing.id) || rows[0];
+      return mapSessionRow(updated);
     }
 
     return startSession({

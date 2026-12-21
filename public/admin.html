@@ -37,6 +37,7 @@
       <!-- Office Location Settings Card -->
       <section class="card">
         <h2>Office Location &amp; Radius</h2>
+        <p id="active-location-summary" class="muted"></p>
         <form id="settings-form">
           <div class="form-grid">
             <div class="field">
@@ -127,6 +128,7 @@
       const logoutBtn = document.getElementById('logout-btn');
 
       const settingsForm = document.getElementById('settings-form');
+      const activeLocationSummary = document.getElementById('active-location-summary');
       const radiusInput = document.getElementById('sess-radius');
       const latInput = document.getElementById('sess-lat');
       const lngInput = document.getElementById('sess-lng');
@@ -269,6 +271,19 @@
         loginView.classList.remove('hidden');
       }
 
+      function updateActiveLocationSummary(lat, lng, radius) {
+        if (
+          typeof lat === 'number' &&
+          typeof lng === 'number' &&
+          typeof radius === 'number'
+        ) {
+          activeLocationSummary.textContent =
+            'Active geofence: ' + lat.toFixed(6) + ', ' + lng.toFixed(6) + ' (within ' + radius + ' m)';
+        } else {
+          activeLocationSummary.textContent = 'Office location not set yet.';
+        }
+      }
+
       async function loadDashboard() {
         showDashError('');
         showDashSuccess('');
@@ -299,6 +314,15 @@
         }
         if (source.lng !== null && source.lng !== undefined) {
           lngInput.value = source.lng;
+        }
+        if (data.activeSession) {
+          updateActiveLocationSummary(
+            data.activeSession.lat,
+            data.activeSession.lng,
+            data.activeSession.radius
+          );
+        } else {
+          updateActiveLocationSummary(null, null, null);
         }
         if (!exportDateInput.value) {
           exportDateInput.value = todayDate;
@@ -367,6 +391,16 @@
         function onSuccess(pos) {
           latInput.value = pos.coords.latitude.toFixed(6);
           lngInput.value = pos.coords.longitude.toFixed(6);
+          const acc = Math.round(pos.coords.accuracy);
+          if (acc > 100) {
+            showDashSuccess(
+              'Coordinates filled (accuracy ' + acc + ' m — desktop Wi-Fi location may be inaccurate; verify on Google Maps), then click Save location.'
+            );
+          } else {
+            showDashSuccess(
+              'Coordinates filled (accuracy ' + acc + ' m) — click Save location to apply.'
+            );
+          }
           useLocBtn.disabled = false;
           useLocBtn.textContent = 'Use my current location';
         }
@@ -421,6 +455,11 @@
             showDashError(data.error || 'Could not save location');
             return;
           }
+          updateActiveLocationSummary(
+            data.session.lat,
+            data.session.lng,
+            data.session.radius
+          );
           showDashSuccess('Office location and radius updated.');
           await refreshQr();
         } catch (_err) {

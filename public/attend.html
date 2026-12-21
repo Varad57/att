@@ -18,7 +18,7 @@
 
         <div id="retry-wrap" class="field hidden">
           <button id="retry-loc-btn" type="button" class="btn btn-secondary btn-block">
-            Retry location
+            Refresh location
           </button>
         </div>
 
@@ -107,6 +107,8 @@
 
       let coords = null;
       let isSubmitting = false;
+      let watchId = null;
+      let refineTimer = null;
 
       function getDeviceId() {
         let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -150,11 +152,66 @@
           !getSelectedPunchType();
       }
 
+      function stopLocationWatch() {
+        if (watchId !== null && navigator.geolocation) {
+          navigator.geolocation.clearWatch(watchId);
+          watchId = null;
+        }
+        if (refineTimer) {
+          clearTimeout(refineTimer);
+          refineTimer = null;
+        }
+      }
+
+      function showCapturedLocation(posCoords, refining) {
+        const acc = Math.round(posCoords.accuracy);
+        const coordText = posCoords.lat.toFixed(6) + ', ' + posCoords.lng.toFixed(6);
+        if (acc > 100) {
+          locStatusEl.textContent =
+            (refining ? 'Refining GPS: ' : 'Low accuracy: ') +
+            coordText +
+            ' (accuracy ' + acc + ' m — move near a window or outdoors)';
+          retryWrapEl.classList.remove('hidden');
+        } else {
+          locStatusEl.textContent =
+            'Location captured: ' + coordText + ' (accuracy ' + acc + ' m)';
+          if (acc > 50) {
+            retryWrapEl.classList.remove('hidden');
+          } else {
+            retryWrapEl.classList.add('hidden');
+          }
+        }
+      }
+
+      function handleGeoError(err) {
+        if (coords) {
+          stopLocationWatch();
+          showCapturedLocation(coords, false);
+          return;
+        }
+        if (err && err.code === err.PERMISSION_DENIED) {
+          locStatusEl.textContent =
+            'Location permission was denied. Please enable location access for this site in browser settings and tap Refresh location.';
+        } else if (err && err.code === err.POSITION_UNAVAILABLE) {
+          locStatusEl.textContent =
+            'Location is currently unavailable. Please turn on GPS/location services and tap Refresh location.';
+        } else if (err && err.code === err.TIMEOUT) {
+          locStatusEl.textContent =
+            'Location request timed out. Move near a window or outdoors and tap Refresh location.';
+        } else {
+          locStatusEl.textContent =
+            'Could not capture location. Please check GPS settings and tap Refresh location.';
+        }
+        retryWrapEl.classList.remove('hidden');
+        updateSubmitState();
+      }
+
       function requestLocation() {
+        stopLocationWatch();
         coords = null;
         updateSubmitState();
         retryWrapEl.classList.add('hidden');
-        locStatusEl.textContent = 'Getting your current location...';
+        locStatusEl.textContent = 'Getting your current GPS location...';
 
         if (!navigator.geolocation) {
           locStatusEl.textContent = 'Geolocation is not supported by this browser.';
@@ -162,39 +219,57 @@
           return;
         }
 
-        navigator.geolocation.getCurrentPosition(
+        // Wait up to 5s after the first fix to let GPS refine past coarse Wi-Fi/cell fixes
+        watchId = navigator.geolocation.watchPosition(
           (pos) => {
-            coords = {
+            const candidate = {
               lat: pos.coords.latitude,
               lng: pos.coords.longitude,
               accuracy: pos.coords.accuracy
             };
-            locStatusEl.textContent =
-              'Location captured (accuracy ' + Math.round(pos.coords.accuracy) + ' m)';
-            retryWrapEl.classList.add('hidden');
+
+            if (!coords || candidate.accuracy <= coords.accuracy) {
+              coords = candidate;
+            }
+
+            const isSharpEnough = coords.accuracy <= 30;
+            showCapturedLocation(coords, !isSharpEnough);
             updateSubmitState();
+
+            if (isSharpEnough) {
+              stopLocationWatch();
+            } else if (!refineTimer) {
+              refineTimer = setTimeout(() => {
+                stopLocationWatch();
+                if (coords) {
+                  showCapturedLocation(coords, false);
+                }
+              }, 5000);
+            }
           },
           (err) => {
-            coords = null;
-            if (err.code === err.PERMISSION_DENIED) {
-              locStatusEl.textContent =
-                'Location permission was denied. Please enable location access for this site in browser settings and tap Retry.';
-            } else if (err.code === err.POSITION_UNAVAILABLE) {
-              locStatusEl.textContent =
-                'Location is currently unavailable. Please turn on GPS/location services and tap Retry.';
-            } else if (err.code === err.TIMEOUT) {
-              locStatusEl.textContent =
-                'Location request timed out. Move near a window or outdoors and tap Retry.';
-            } else {
-              locStatusEl.textContent =
-                'Could not capture location. Please check GPS settings and tap Retry.';
+            stopLocationWatch();
+            if (!coords && err && err.code !== err.PERMISSION_DENIED) {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  coords = {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy
+                  };
+                  showCapturedLocation(coords, false);
+                  updateSubmitState();
+                },
+                handleGeoError,
+                { enableHighAccuracy: false, timeout: 15000, maximumAge: 30000 }
+              );
+              return;
             }
-            retryWrapEl.classList.remove('hidden');
-            updateSubmitState();
+            handleGeoError(err);
           },
           {
             enableHighAccuracy: true,
-            timeout: 15000,
+            timeout: 20000,
             maximumAge: 0
           }
         );
@@ -246,6 +321,7 @@
             return;
           }
 
+          stopLocationWatch();
           formView.classList.add('hidden');
           const typeLabel = PUNCH_LABELS[data.row.punchType] || data.row.punchType;
           successDetails.textContent =

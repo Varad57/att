@@ -405,11 +405,13 @@ describe('QR and attendance API (Supabase-backed)', () => {
     const settingsRes = await fetch(`${baseUrl}/api/admin/settings`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ lat: 28.6139, lng: 77.209, radius: 150 })
+      body: JSON.stringify({ lat: 15.3597, lng: 75.1361, radius: 150 })
     });
     assert.equal(settingsRes.status, 200);
     const settingsJson = await settingsRes.json();
     assert.equal(settingsJson.ok, true);
+    assert.equal(settingsJson.session.lat, 15.3597);
+    assert.equal(settingsJson.session.lng, 75.1361);
     assert.equal(settingsJson.session.radius, 150);
 
     const sessionInfoRes = await fetch(`${baseUrl}/api/admin/session`, {
@@ -417,10 +419,28 @@ describe('QR and attendance API (Supabase-backed)', () => {
     });
     assert.equal(sessionInfoRes.status, 200);
     const sessionInfo = await sessionInfoRes.json();
+    assert.equal(sessionInfo.activeSession.lat, 15.3597);
     assert.equal(sessionInfo.activeSession.radius, 150);
 
     const active = await ctx.sessionStore.getActiveSession();
     const tok = generateQrToken(active.secret, active.id, getSlot(Math.floor(Date.now() / 1000), 30));
+
+    // Old coordinates are now rejected against the updated geofence
+    const oldLocRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Out User',
+        punchType: 'in-time',
+        deviceId: 'dev-old-loc',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(oldLocRes.status, 403);
 
     await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
@@ -431,8 +451,8 @@ describe('QR and attendance API (Supabase-backed)', () => {
         name: '-Formula Name',
         punchType: 'lunch-out-time',
         deviceId: 'dev-export-1',
-        lat: 28.6139,
-        lng: 77.209,
+        lat: 15.3597,
+        lng: 75.1361,
         accuracy: 10
       })
     });
