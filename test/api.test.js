@@ -457,12 +457,36 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
 
+    await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'In User',
+        punchType: 'in-time',
+        deviceId: 'dev-export-2',
+        lat: 15.3597,
+        lng: 75.1361,
+        accuracy: 10
+      })
+    });
+
     const listRes = await fetch(`${baseUrl}/api/admin/attendance`, { headers: { cookie } });
     assert.equal(listRes.status, 200);
     const { rows } = await listRes.json();
-    assert.equal(rows.length, 1);
+    assert.equal(rows.length, 2);
     assert.equal(rows[0].punchType, 'lunch-out-time');
     assert.equal(rows[0].name, "'-Formula Name");
+
+    const filteredListRes = await fetch(
+      `${baseUrl}/api/admin/attendance?type=in-time`,
+      { headers: { cookie } }
+    );
+    assert.equal(filteredListRes.status, 200);
+    const filteredList = await filteredListRes.json();
+    assert.equal(filteredList.rows.length, 1);
+    assert.equal(filteredList.rows[0].name, 'In User');
 
     const exportAll = await fetch(`${baseUrl}/api/admin/export`, { headers: { cookie } });
     assert.equal(exportAll.status, 200);
@@ -474,9 +498,27 @@ describe('QR and attendance API (Supabase-backed)', () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
     const ws = wb.getWorksheet('Attendance');
-    assert.equal(ws.rowCount, 2);
+    assert.equal(ws.rowCount, 3);
     assert.equal(ws.getRow(2).getCell(3).value, 'lunch-out-time');
     assert.equal(ws.getRow(2).getCell(4).value, "'-Formula Name");
+    assert.equal(wb.getWorksheet('In Time').rowCount, 2);
+    assert.equal(wb.getWorksheet('Lunch Out Time').rowCount, 2);
+    assert.equal(wb.getWorksheet('Lunch In Time').rowCount, 1);
+    assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
+
+    const exportFiltered = await fetch(
+      `${baseUrl}/api/admin/export?type=lunch-out-time`,
+      { headers: { cookie } }
+    );
+    assert.equal(exportFiltered.status, 200);
+    assert.equal(
+      exportFiltered.headers.get('content-disposition'),
+      'attachment; filename="attendance-all-lunch-out-time.xlsx"'
+    );
+    const filteredWb = new ExcelJS.Workbook();
+    await filteredWb.xlsx.load(Buffer.from(await exportFiltered.arrayBuffer()));
+    assert.equal(filteredWb.worksheets.length, 1);
+    assert.equal(filteredWb.getWorksheet('Attendance').rowCount, 2);
 
     const exportDate = await fetch(`${baseUrl}/api/admin/export?date=2099-01-01`, {
       headers: { cookie }

@@ -145,5 +145,10 @@ describe('Excel formula-injection escaping and workbook styling', () => {
     assert.equal(ws.autoFilter, 'A1:J1');
     assert.equal(ws.getRow(2).getCell(3).value, 'in-time');
     assert.equal(ws.getRow(2).getCell(4).value, "'-Test User");
+
+    assert.equal(wb.getWorksheet('In Time').rowCount, 2);
+    assert.equal(wb.getWorksheet('Lunch Out Time').rowCount, 1);
+    assert.equal(wb.getWorksheet('Lunch In Time').rowCount, 1);
+    assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
   });
 });

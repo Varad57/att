@@ -397,10 +397,17 @@ function createApp(config, services, options = {}) {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
       if (date && !DATE_PATTERN.test(date)) {
         return res.status(400).json({ error: 'Invalid date format, expected YYYY-MM-DD' });
       }
-      const rows = await attendanceStore.getRows({ date: date || undefined });
+      if (type && !PUNCH_TYPES.includes(type)) {
+        return res.status(400).json({ error: 'Invalid attendance type filter' });
+      }
+      const rows = await attendanceStore.getRows({
+        date: date || undefined,
+        punchType: type || undefined
+      });
       return res.json({ rows });
     } catch (err) {
       return next(err);
@@ -411,11 +418,20 @@ function createApp(config, services, options = {}) {
   app.get('/api/admin/export', adminAuth, async (req, res, next) => {
     try {
       const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
       if (date && !DATE_PATTERN.test(date)) {
         return res.status(400).json({ error: 'Invalid date format, expected YYYY-MM-DD' });
       }
-      const buffer = await attendanceStore.exportBuffer({ date: date || undefined });
-      const filename = `attendance-${date || 'all'}.xlsx`;
+      if (type && !PUNCH_TYPES.includes(type)) {
+        return res.status(400).json({ error: 'Invalid attendance type filter' });
+      }
+      const buffer = await attendanceStore.exportBuffer({
+        date: date || undefined,
+        punchType: type || undefined
+      });
+      const filename = type
+        ? `attendance-${date || 'all'}-${type}.xlsx`
+        : `attendance-${date || 'all'}.xlsx`;
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

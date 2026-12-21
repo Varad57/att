@@ -76,6 +76,15 @@
           <div class="field" style="margin-bottom: 0; min-width: 170px;">
             <input id="export-date" type="date" aria-label="Export date">
           </div>
+          <div class="field" style="margin-bottom: 0; min-width: 185px;">
+            <select id="export-type" aria-label="Export attendance type">
+              <option value="">All types (separate tabs)</option>
+              <option value="in-time">In Time</option>
+              <option value="lunch-out-time">Lunch Out Time</option>
+              <option value="lunch-in-time">Lunch In Time</option>
+              <option value="out-time">Out Time</option>
+            </select>
+          </div>
           <label class="checkbox-label">
             <input id="export-all" type="checkbox">
             All dates
@@ -88,7 +97,18 @@
       <section class="card">
         <div class="header-bar">
           <h2 style="margin: 0;">Today's Check-ins</h2>
-          <span id="checkin-count" class="badge">0 check-ins</span>
+          <div class="actions-row">
+            <div class="field" style="margin-bottom: 0; min-width: 165px;">
+              <select id="table-type-filter" aria-label="Filter check-ins by type">
+                <option value="">All types</option>
+                <option value="in-time">In Time</option>
+                <option value="lunch-out-time">Lunch Out Time</option>
+                <option value="lunch-in-time">Lunch In Time</option>
+                <option value="out-time">Out Time</option>
+              </select>
+            </div>
+            <span id="checkin-count" class="badge">0 check-ins</span>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -139,9 +159,11 @@
       const adminQrImg = document.getElementById('admin-qr-img');
 
       const exportDateInput = document.getElementById('export-date');
+      const exportTypeSelect = document.getElementById('export-type');
       const exportAllCheckbox = document.getElementById('export-all');
       const exportBtn = document.getElementById('export-btn');
 
+      const tableTypeFilter = document.getElementById('table-type-filter');
       const checkinCountEl = document.getElementById('checkin-count');
       const tbodyEl = document.getElementById('attendance-tbody');
 
@@ -237,7 +259,11 @@
       async function refreshAttendance() {
         if (!todayDate) return;
         try {
-          const res = await fetch('/api/admin/attendance?date=' + encodeURIComponent(todayDate), {
+          const qs = new URLSearchParams({ date: todayDate });
+          if (tableTypeFilter.value) {
+            qs.set('type', tableTypeFilter.value);
+          }
+          const res = await fetch('/api/admin/attendance?' + qs.toString(), {
             cache: 'no-store'
           });
           if (res.status === 401) {
@@ -473,12 +499,20 @@
         exportDateInput.disabled = exportAllCheckbox.checked;
       });
 
+      tableTypeFilter.addEventListener('change', () => {
+        refreshAttendance();
+      });
+
       exportBtn.addEventListener('click', () => {
-        let url = '/api/admin/export';
+        const qs = new URLSearchParams();
         if (!exportAllCheckbox.checked && exportDateInput.value) {
-          url += '?date=' + encodeURIComponent(exportDateInput.value);
+          qs.set('date', exportDateInput.value);
         }
-        window.location.href = url;
+        if (exportTypeSelect.value) {
+          qs.set('type', exportTypeSelect.value);
+        }
+        const query = qs.toString();
+        window.location.href = '/api/admin/export' + (query ? '?' + query : '');
       });
 
       loadDashboard();

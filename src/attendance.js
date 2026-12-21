@@ -103,7 +103,7 @@ function createAttendanceStore(supabase, timezone) {
     };
   }
 
-  async function getRows({ date } = {}) {
+  async function getRows({ date, punchType } = {}) {
     let query = supabase
       .from('attendance')
       .select('*')
@@ -111,6 +111,9 @@ function createAttendanceStore(supabase, timezone) {
 
     if (date) {
       query = query.eq('attendance_date', date);
+    }
+    if (punchType) {
+      query = query.eq('punch_type', punchType);
     }
 
     const { data, error } = await query;
@@ -120,9 +123,9 @@ function createAttendanceStore(supabase, timezone) {
     return (data || []).map(mapAttendanceRow);
   }
 
-  async function exportBuffer({ date } = {}) {
-    const rows = await getRows({ date });
-    return exportRowsToBuffer(rows);
+  async function exportBuffer({ date, punchType } = {}) {
+    const rows = await getRows({ date, punchType });
+    return exportRowsToBuffer(rows, { punchType });
   }
 
   return {

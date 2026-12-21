@@ -4,6 +4,13 @@ const ExcelJS = require('exceljs');
 
 const SHEET_NAME = 'Attendance';
 
+const TYPE_SHEETS = [
+  { type: 'in-time', name: 'In Time' },
+  { type: 'lunch-out-time', name: 'Lunch Out Time' },
+  { type: 'lunch-in-time', name: 'Lunch In Time' },
+  { type: 'out-time', name: 'Out Time' }
+];
+
 const COLUMNS = [
   { header: 'Date', key: 'date', width: 14 },
   { header: 'Time', key: 'time', width: 12 },
@@ -75,9 +82,8 @@ function configureWorksheet(sheet) {
   sheet.autoFilter = 'A1:J1';
 }
 
-function buildWorkbookFromRows(rows) {
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet(SHEET_NAME);
+function addAttendanceWorksheet(workbook, sheetName, rows) {
+  const sheet = workbook.addWorksheet(sheetName);
   configureWorksheet(sheet);
   for (const row of rows) {
     sheet.addRow({
@@ -93,17 +99,32 @@ function buildWorkbookFromRows(rows) {
       sessionId: row.sessionId
     });
   }
+  return sheet;
+}
+
+function buildWorkbookFromRows(rows, options = {}) {
+  const workbook = new ExcelJS.Workbook();
+  addAttendanceWorksheet(workbook, SHEET_NAME, rows);
+
+  if (!options.punchType) {
+    for (const def of TYPE_SHEETS) {
+      const subset = rows.filter((r) => r.punchType === def.type);
+      addAttendanceWorksheet(workbook, def.name, subset);
+    }
+  }
+
   return workbook;
 }
 
-async function exportRowsToBuffer(rows) {
-  const workbook = buildWorkbookFromRows(rows);
+async function exportRowsToBuffer(rows, options = {}) {
+  const workbook = buildWorkbookFromRows(rows, options);
   const buf = await workbook.xlsx.writeBuffer();
   return Buffer.from(buf);
 }
 
 module.exports = {
   SHEET_NAME,
+  TYPE_SHEETS,
   COLUMNS,
   sanitizeForExcel,
   formatInTimezone,
