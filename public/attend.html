@@ -26,6 +26,18 @@
 
         <form id="attend-form" novalidate>
           <div class="field">
+            <label for="name-input">Full Name</label>
+            <input
+              id="name-input"
+              type="text"
+              autocomplete="name"
+              placeholder="Enter your name"
+              maxlength="60"
+              required
+            >
+          </div>
+
+          <div class="field">
             <label>Select Attendance Type</label>
             <div class="punch-grid" role="radiogroup" aria-label="Attendance Type">
               <label class="punch-option">
@@ -47,12 +59,8 @@
             </div>
           </div>
 
-          <p class="muted" style="font-size: 0.85rem;">
-            Your phone will verify your registered Fingerprint or Face ID to identify you automatically.
-          </p>
-
           <button id="submit-btn" type="submit" class="btn btn-primary btn-block" disabled>
-            Verify Biometric &amp; Mark Attendance
+            Mark attendance
           </button>
         </form>
       </div>
@@ -71,6 +79,8 @@
 
   <script>
     (function () {
+      const DEVICE_ID_KEY = 'qr_attendance_device_id';
+      const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
       const PUNCH_LABELS = {
         'in-time': 'In Time',
         'out-time': 'Out Time',
@@ -91,6 +101,7 @@
       const retryBtn = document.getElementById('retry-loc-btn');
       const errorBoxEl = document.getElementById('error-box');
       const formEl = document.getElementById('attend-form');
+      const nameInput = document.getElementById('name-input');
       const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
       const submitBtn = document.getElementById('submit-btn');
 
@@ -99,24 +110,17 @@
       let watchId = null;
       let refineTimer = null;
 
-      function base64UrlToUint8Array(base64url) {
-        const padding = '='.repeat((4 - (base64url.length % 4)) % 4);
-        const base64 = (base64url + padding).replace(/-/g, '+').replace(/_/g, '/');
-        const raw = atob(base64);
-        const bytes = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) {
-          bytes[i] = raw.charCodeAt(i);
+      function getDeviceId() {
+        let id = localStorage.getItem(DEVICE_ID_KEY);
+        if (!id) {
+          if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            id = window.crypto.randomUUID();
+          } else {
+            id = 'dev-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
+          }
+          localStorage.setItem(DEVICE_ID_KEY, id);
         }
-        return bytes;
-      }
-
-      function bufferToBase64Url(buffer) {
-        const bytes = new Uint8Array(buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return id;
       }
 
       function getSelectedPunchType() {
@@ -134,14 +138,18 @@
         errorBoxEl.classList.remove('hidden');
       }
 
+      function isNameValid() {
+        return NAME_REGEX.test(nameInput.value.trim());
+      }
+
       function updateSubmitState() {
         submitBtn.disabled =
           isSubmitting ||
           !coords ||
           !sessionId ||
           !token ||
-          !getSelectedPunchType() ||
-          !window.PublicKeyCredential;
+          !isNameValid() ||
+          !getSelectedPunchType();
       }
 
       function stopLocationWatch() {
@@ -211,6 +219,7 @@
           return;
         }
 
+        // Wait up to 5s after the first fix to let GPS refine past coarse Wi-Fi/cell fixes
         watchId = navigator.geolocation.watchPosition(
           (pos) => {
             const candidate = {
@@ -266,6 +275,11 @@
         );
       }
 
+      nameInput.addEventListener('input', () => {
+        showError('');
+        updateSubmitState();
+      });
+
       for (const input of punchInputs) {
         input.addEventListener('change', () => {
           showError('');
@@ -282,62 +296,19 @@
 
         showError('');
         isSubmitting = true;
-        submitBtn.textContent = 'Verifying biometric...';
+        submitBtn.textContent = 'Submitting...';
         updateSubmitState();
 
         try {
-          const optRes = await fetch('/api/webauthn/auth/options', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId, token })
-          });
-          const options = await optRes.json().catch(() => ({}));
-          if (!optRes.ok) {
-            showError(options.error || 'Could not start biometric verification.');
-            return;
-          }
-
-          const publicKey = {
-            ...options,
-            challenge: base64UrlToUint8Array(options.challenge),
-            allowCredentials: (options.allowCredentials || []).map((c) => ({
-              ...c,
-              id: base64UrlToUint8Array(c.id)
-            }))
-          };
-
-          const cred = await navigator.credentials.get({ publicKey });
-          if (!cred) {
-            showError('Biometric verification was cancelled.');
-            return;
-          }
-
-          submitBtn.textContent = 'Marking attendance...';
-
-          const assertionJson = {
-            id: cred.id,
-            rawId: bufferToBase64Url(cred.rawId),
-            type: cred.type,
-            authenticatorAttachment: cred.authenticatorAttachment,
-            clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {},
-            response: {
-              clientDataJSON: bufferToBase64Url(cred.response.clientDataJSON),
-              authenticatorData: bufferToBase64Url(cred.response.authenticatorData),
-              signature: bufferToBase64Url(cred.response.signature),
-              userHandle: cred.response.userHandle
-                ? bufferToBase64Url(cred.response.userHandle)
-                : null
-            }
-          };
-
           const res = await fetch('/api/attendance', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               sessionId,
               token,
+              name: nameInput.value.trim(),
               punchType,
-              assertion: assertionJson,
+              deviceId: getDeviceId(),
               lat: coords.lat,
               lng: coords.lng,
               accuracy: coords.accuracy
@@ -357,15 +328,11 @@
             typeLabel + ' — ' + data.row.name + ' — ' + data.row.date + ' ' + data.row.time +
             ' (' + data.row.distance + ' m from office)';
           successView.classList.remove('hidden');
-        } catch (err) {
-          if (err && err.name === 'NotAllowedError') {
-            showError('Biometric check was cancelled or no passkey found on this device. Register your phone first.');
-          } else {
-            showError('Network or biometric error. Please try again.');
-          }
+        } catch (_err) {
+          showError('Network error. Please check your connection and try again.');
         } finally {
           isSubmitting = false;
-          submitBtn.textContent = 'Verify Biometric & Mark Attendance';
+          submitBtn.textContent = 'Mark attendance';
           updateSubmitState();
         }
       });
@@ -375,10 +342,6 @@
         if (matched) {
           matched.checked = true;
         }
-      }
-
-      if (!window.PublicKeyCredential || !navigator.credentials) {
-        showError('Passkey / biometric login is not supported in this browser.');
       }
 
       if (!sessionId || !token) {

@@ -384,38 +384,3 @@ th {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
-
-.btn-sm {
-  min-height: 36px;
-  padding: 6px 12px;
-  font-size: 0.85rem;
-}
-
-.badge-success {
-  background: var(--success-bg);
-  color: #166534;
-}
-
-.badge-warn {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.copy-box {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-top: 8px;
-}
-
-.copy-box input[type="text"] {
-  flex: 1 1 240px;
-  min-height: 40px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 0.88rem;
-  font-family: monospace;
-  background: #fff;
-}
