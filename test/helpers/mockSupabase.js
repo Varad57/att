@@ -4,11 +4,12 @@ const { createSupabaseClient } = require('../../src/supabase');
 
 /**
  * Create an in-memory PostgREST-compatible fetch mock for @supabase/supabase-js.
- * Exercises real Supabase client queries, filtering, ordering, and Postgres 23505 unique errors.
+ * Exercises real Supabase client queries, filtering, ordering, deletes, and Postgres 23505 errors.
  */
 function createMockSupabase(config) {
   const tables = {
     sessions: [],
+    employees: [],
     attendance: []
   };
   let nextAttendanceId = 1;
@@ -73,7 +74,7 @@ function createMockSupabase(config) {
     }
 
     if (method === 'GET') {
-      const filtered = matchesFilters ? tables[tableName].filter((r) => matchesFilters(r, parsed.searchParams)) : [];
+      const filtered = tables[tableName].filter((r) => matchesFilters(r, parsed.searchParams));
       const ordered = applyOrderAndLimit(filtered, parsed.searchParams);
       if (isSingleObject) {
         if (ordered.length === 0) {
@@ -94,12 +95,42 @@ function createMockSupabase(config) {
 
       for (const item of items) {
         if (tableName === 'attendance') {
+          if (item.employee_id) {
+            const dup = tables.attendance.some(
+              (r) =>
+                r.attendance_date === item.attendance_date &&
+                r.employee_id === item.employee_id &&
+                r.punch_type === item.punch_type
+            );
+            if (dup) {
+              return jsonResponse(
+                {
+                  code: '23505',
+                  message:
+                    'duplicate key value violates unique constraint "idx_attendance_unique_employee_punch_per_day"'
+                },
+                409
+              );
+            }
+          }
           const row = {
             id: nextAttendanceId++,
             created_at: new Date().toISOString(),
             ...item
           };
           tables.attendance.push(row);
+          inserted.push(row);
+        } else if (tableName === 'employees') {
+          if (item.credential_id) {
+            const dupCred = tables.employees.some(
+              (e) => e.credential_id === item.credential_id
+            );
+            if (dupCred) {
+              return jsonResponse({ code: '23505', message: 'duplicate credential_id' }, 409);
+            }
+          }
+          const row = { ...item };
+          tables.employees.push(row);
           inserted.push(row);
         } else {
           const row = { ...item };
@@ -119,14 +150,45 @@ function createMockSupabase(config) {
       const updated = [];
       for (const row of tables[tableName]) {
         if (matchesFilters(row, parsed.searchParams)) {
+          if (tableName === 'employees' && patch.credential_id) {
+            const dupCred = tables.employees.some(
+              (e) => e.id !== row.id && e.credential_id === patch.credential_id
+            );
+            if (dupCred) {
+              return jsonResponse({ code: '23505', message: 'duplicate credential_id' }, 409);
+            }
+          }
           Object.assign(row, patch);
           updated.push({ ...row });
         }
       }
       if (isSingleObject) {
-        return jsonResponse(updated[0] || null, 200);
+        if (updated.length === 0) {
+          return jsonResponse({ code: 'PGRST116', message: 'No rows updated' }, 406);
+        }
+        return jsonResponse(updated[0], 200);
       }
       return jsonResponse(updated, 200);
+    }
+
+    if (method === 'DELETE') {
+      const deleted = [];
+      const kept = [];
+      for (const row of tables[tableName]) {
+        if (matchesFilters(row, parsed.searchParams)) {
+          deleted.push(row);
+        } else {
+          kept.push(row);
+        }
+      }
+      tables[tableName] = kept;
+      if (isSingleObject) {
+        if (deleted.length === 0) {
+          return jsonResponse({ code: 'PGRST116', message: 'No rows deleted' }, 406);
+        }
+        return jsonResponse(deleted[0], 200);
+      }
+      return jsonResponse(deleted, 200);
     }
 
     return jsonResponse({ message: `Unsupported method ${method}` }, 405);

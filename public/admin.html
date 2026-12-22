@@ -60,6 +60,57 @@
         </form>
       </section>
 
+      <!-- Employees & Passkeys Card -->
+      <section class="card">
+        <div class="header-bar" style="margin-bottom: 10px;">
+          <h2 style="margin: 0;">Employees &amp; Phone Passkeys</h2>
+          <span id="employee-count" class="badge">0 employees</span>
+        </div>
+        <p class="muted">
+          Add each employee once and send them their one-time link to register their phone's Fingerprint / Face ID.
+        </p>
+
+        <form id="add-employee-form" class="actions-row" style="margin-bottom: 14px;">
+          <div class="field" style="margin-bottom: 0; flex: 1 1 220px;">
+            <input
+              id="new-emp-name"
+              type="text"
+              placeholder="Employee full name"
+              maxlength="60"
+              required
+            >
+          </div>
+          <button id="add-emp-btn" type="submit" class="btn btn-primary">
+            Add &amp; Get Registration Link
+          </button>
+        </form>
+
+        <div id="reg-link-box" class="alert alert-info hidden">
+          <div><strong id="reg-link-label">One-time registration link (valid 24h):</strong></div>
+          <div class="copy-box">
+            <input id="reg-link-input" type="text" readonly>
+            <button id="copy-reg-link-btn" type="button" class="btn btn-secondary btn-sm">Copy link</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Passkey Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="employees-tbody">
+              <tr>
+                <td colspan="3" class="muted">No employees added yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- Always-Open Live QR Card -->
       <section id="qr-card" class="card hidden text-center">
         <h2 style="margin-bottom: 6px;">Live Attendance QR</h2>
@@ -166,6 +217,16 @@
       const tableTypeFilter = document.getElementById('table-type-filter');
       const checkinCountEl = document.getElementById('checkin-count');
       const tbodyEl = document.getElementById('attendance-tbody');
+
+      const addEmpForm = document.getElementById('add-employee-form');
+      const newEmpNameInput = document.getElementById('new-emp-name');
+      const addEmpBtn = document.getElementById('add-emp-btn');
+      const regLinkBox = document.getElementById('reg-link-box');
+      const regLinkLabel = document.getElementById('reg-link-label');
+      const regLinkInput = document.getElementById('reg-link-input');
+      const copyRegLinkBtn = document.getElementById('copy-reg-link-btn');
+      const employeeCountEl = document.getElementById('employee-count');
+      const employeesTbody = document.getElementById('employees-tbody');
 
       const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
       let todayDate = '';
@@ -357,9 +418,128 @@
         loginView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
 
-        await Promise.all([refreshQr(), refreshAttendance()]);
+        await Promise.all([refreshQr(), refreshAttendance(), refreshEmployees()]);
         startPolling();
         return true;
+      }
+
+      function showRegLink(name, url) {
+        regLinkLabel.textContent = 'One-time registration link for ' + name + ' (valid 24h):';
+        regLinkInput.value = url;
+        regLinkBox.classList.remove('hidden');
+      }
+
+      function renderEmployees(employees) {
+        employeeCountEl.textContent =
+          employees.length + (employees.length === 1 ? ' employee' : ' employees');
+        employeesTbody.textContent = '';
+
+        if (employees.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 3;
+          td.className = 'muted';
+          td.textContent = 'No employees added yet.';
+          tr.appendChild(td);
+          employeesTbody.appendChild(tr);
+          return;
+        }
+
+        for (const emp of employees) {
+          const tr = document.createElement('tr');
+
+          const nameTd = document.createElement('td');
+          nameTd.textContent = emp.name;
+          tr.appendChild(nameTd);
+
+          const statusTd = document.createElement('td');
+          const badge = document.createElement('span');
+          if (emp.registered) {
+            badge.className = 'badge badge-success';
+            badge.textContent = 'Passkey Registered';
+          } else if (emp.hasPendingLink) {
+            badge.className = 'badge badge-warn';
+            badge.textContent = 'Pending Link';
+          } else {
+            badge.className = 'badge badge-warn';
+            badge.textContent = 'Not Registered';
+          }
+          statusTd.appendChild(badge);
+          tr.appendChild(statusTd);
+
+          const actionsTd = document.createElement('td');
+          const rowActions = document.createElement('div');
+          rowActions.className = 'actions-row';
+
+          const resetBtn = document.createElement('button');
+          resetBtn.type = 'button';
+          resetBtn.className = 'btn btn-secondary btn-sm';
+          resetBtn.textContent = emp.registered ? 'Reset & New Link' : 'New Link';
+          resetBtn.addEventListener('click', async () => {
+            showDashError('');
+            resetBtn.disabled = true;
+            try {
+              const res = await fetch(
+                '/api/admin/employees/' + encodeURIComponent(emp.id) + '/reset-link',
+                { method: 'POST' }
+              );
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                showDashError(data.error || 'Could not generate new registration link.');
+                return;
+              }
+              showRegLink(emp.name, data.registrationUrl);
+              await refreshEmployees();
+            } finally {
+              resetBtn.disabled = false;
+            }
+          });
+          rowActions.appendChild(resetBtn);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger btn-sm';
+          delBtn.textContent = 'Remove';
+          delBtn.addEventListener('click', async () => {
+            if (!window.confirm('Remove ' + emp.name + '?')) return;
+            showDashError('');
+            delBtn.disabled = true;
+            try {
+              const res = await fetch(
+                '/api/admin/employees/' + encodeURIComponent(emp.id),
+                { method: 'DELETE' }
+              );
+              if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                showDashError(data.error || 'Could not remove employee.');
+                return;
+              }
+              await refreshEmployees();
+            } finally {
+              delBtn.disabled = false;
+            }
+          });
+          rowActions.appendChild(delBtn);
+
+          actionsTd.appendChild(rowActions);
+          tr.appendChild(actionsTd);
+          employeesTbody.appendChild(tr);
+        }
+      }
+
+      async function refreshEmployees() {
+        try {
+          const res = await fetch('/api/admin/employees', { cache: 'no-store' });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          renderEmployees(data.employees || []);
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
       }
 
       loginForm.addEventListener('submit', async (e) => {
@@ -513,6 +693,46 @@
         }
         const query = qs.toString();
         window.location.href = '/api/admin/export' + (query ? '?' + query : '');
+      });
+
+      addEmpForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showDashError('');
+        const name = newEmpNameInput.value.trim();
+        if (!name) return;
+        addEmpBtn.disabled = true;
+        try {
+          const res = await fetch('/api/admin/employees', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not add employee.');
+            return;
+          }
+          newEmpNameInput.value = '';
+          showRegLink(data.employee.name, data.registrationUrl);
+          await refreshEmployees();
+        } catch (_err) {
+          showDashError('Network error while adding employee.');
+        } finally {
+          addEmpBtn.disabled = false;
+        }
+      });
+
+      copyRegLinkBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(regLinkInput.value);
+          const orig = copyRegLinkBtn.textContent;
+          copyRegLinkBtn.textContent = 'Copied!';
+          setTimeout(() => {
+            copyRegLinkBtn.textContent = orig;
+          }, 2000);
+        } catch (_err) {
+          regLinkInput.select();
+        }
       });
 
       loadDashboard();

@@ -26,13 +26,14 @@ function mapAttendanceRow(row) {
     distance: Number(row.distance_m),
     accuracy: Number(row.accuracy_m),
     deviceId: String(row.device_id),
+    employeeId: row.employee_id ? String(row.employee_id) : null,
     sessionId: String(row.session_id)
   };
 }
 
 /**
  * Create an attendance store backed by the Supabase `attendance` table.
- * Enforces each punch_type once per device per day (up to maxDaily = 4 per day).
+ * Enforces each punch_type once per employee (or device) per day in `timezone`.
  */
 function createAttendanceStore(supabase, timezone) {
   async function init() {
@@ -43,15 +44,23 @@ function createAttendanceStore(supabase, timezone) {
     const now = entry.timestamp ? new Date(entry.timestamp) : new Date();
     const { date, time } = formatInTimezone(now, timezone);
     const deviceId = String(entry.deviceId);
+    const employeeId = entry.employeeId ? String(entry.employeeId) : null;
     const punchType = String(entry.punchType || 'in-time');
     const maxDaily =
       typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
 
-    const { data: existingRows, error: countError } = await supabase
+    let countQuery = supabase
       .from('attendance')
       .select('id, punch_type')
-      .eq('attendance_date', date)
-      .eq('device_id', deviceId);
+      .eq('attendance_date', date);
+
+    if (employeeId) {
+      countQuery = countQuery.eq('employee_id', employeeId);
+    } else {
+      countQuery = countQuery.eq('device_id', deviceId);
+    }
+
+    const { data: existingRows, error: countError } = await countQuery;
 
     if (countError) {
       throw new Error(`Failed to check daily attendance count: ${countError.message}`);
@@ -75,6 +84,7 @@ function createAttendanceStore(supabase, timezone) {
       distance_m: Math.round(entry.distanceMeters),
       accuracy_m: Math.round(entry.accuracy),
       device_id: deviceId,
+      employee_id: employeeId,
       session_id: String(entry.sessionId)
     };
 
@@ -86,9 +96,7 @@ function createAttendanceStore(supabase, timezone) {
 
     if (error) {
       if (error.code === '23505') {
-        throw new Error(
-          'Database constraint attendance_unique_device_per_day is still active; run ALTER TABLE in supabase/schema.sql'
-        );
+        return { duplicateType: true, date, punchType };
       }
       throw new Error(`Failed to record attendance: ${error.message}`);
     }
