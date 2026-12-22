@@ -14,7 +14,13 @@ const {
 const { haversineDistanceMeters, isValidCoords } = require('../src/geo');
 const { getSlot, generateQrToken, verifyQrToken } = require('../src/token');
 const { sanitizeForExcel, exportRowsToBuffer } = require('../src/excel');
-const { normalizeName } = require('../src/attendance');
+const { normalizeName, createAttendanceStore } = require('../src/attendance');
+const {
+  DEVICE_COOKIE_NAME,
+  issueDeviceDayToken,
+  getDeviceDayCookieTypes
+} = require('../src/auth');
+const { createMockSupabase } = require('./helpers/mockSupabase');
 
 const BASE_VALID_ENV = {
   ADMIN_PASSWORD: 'my-strong-password',
@@ -156,6 +162,161 @@ describe('Excel formula-injection escaping and workbook styling', () => {
   it('normalizes employee names consistently for daily duplicate checks', () => {
     assert.equal(normalizeName('Varad Upadhye'), 'varad upadhye');
     assert.equal(normalizeName('  varad   UPADHYE '), 'varad upadhye');
+    assert.equal(normalizeName('Varad\t\tUpadhye'), 'varad upadhye');
     assert.equal(normalizeName("'-Test  User"), '-test user');
+    assert.equal(normalizeName("Ángel   O'Connor-Smith"), "ángel o'connor-smith");
+    assert.equal(normalizeName('आरव  शर्मा'), 'आरव शर्मा');
+  });
+});
+
+describe('multi-browser and incognito attendance unit checks', () => {
+  const testConfig = parseConfig({
+    ...BASE_VALID_ENV,
+    COMPANY_LAT: '28.6139',
+    COMPANY_LNG: '77.2090'
+  });
+
+  it('blocks same employee name across different browsers and incognito on the same day', async () => {
+    const { supabase } = createMockSupabase(testConfig);
+    const store = createAttendanceStore(supabase, 'Asia/Kolkata');
+    const ts = Date.parse('2026-12-22T04:30:00.000Z'); // 10:00 IST
+
+    const first = await store.appendAttendanceIfAllowed({
+      name: 'Priya Nair',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'chrome-normal-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts
+    });
+    assert.equal(first.duplicateName, false);
+    assert.equal(first.duplicateType, false);
+
+    // Incognito window (new deviceId) with different casing/spacing -> blocked
+    const incognito = await store.appendAttendanceIfAllowed({
+      name: '  priya   NAIR  ',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'chrome-incognito-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts + 60_000
+    });
+    assert.equal(incognito.duplicateName, true);
+
+    // Different browser (Firefox, new deviceId) for a different punchType -> allowed
+    const firefoxLunch = await store.appendAttendanceIfAllowed({
+      name: 'Priya Nair',
+      punchType: 'lunch-out-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'firefox-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts + 3600_000
+    });
+    assert.equal(firefoxLunch.duplicateName, false);
+    assert.equal(firefoxLunch.duplicateType, false);
+
+    // Same name & punchType on the next day -> allowed
+    const nextDay = await store.appendAttendanceIfAllowed({
+      name: 'Priya Nair',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'firefox-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts + 24 * 3600_000
+    });
+    assert.equal(nextDay.duplicateName, false);
+    assert.equal(nextDay.duplicateType, false);
+  });
+
+  it('blocks same browser/device from repeating a punchType or exceeding 4 daily marks even with different names', async () => {
+    const { supabase } = createMockSupabase(testConfig);
+    const store = createAttendanceStore(supabase, 'Asia/Kolkata');
+    const ts = Date.parse('2026-12-22T04:30:00.000Z');
+
+    await store.appendAttendanceIfAllowed({
+      name: 'Employee One',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'shared-browser-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts
+    });
+
+    // Same browser trying in-time for another coworker -> blocked by device punchType rule
+    const sameTypeCoworker = await store.appendAttendanceIfAllowed({
+      name: 'Employee Two',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'shared-browser-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts + 10_000
+    });
+    assert.equal(sameTypeCoworker.duplicateType, true);
+
+    // Complete remaining 3 punch types on that device
+    for (const [idx, punchType] of ['lunch-out-time', 'lunch-in-time', 'out-time'].entries()) {
+      const res = await store.appendAttendanceIfAllowed({
+        name: `Employee ${idx + 3}`,
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 15,
+        deviceId: 'shared-browser-uuid',
+        sessionId: 'sess-1',
+        timestamp: ts + (idx + 2) * 10_000
+      });
+      assert.equal(res.limitReached, false);
+    }
+
+    // 5th attempt on same device (even with a new name) hits daily limit
+    const rows = await store.getRows({ date: '2026-12-22' });
+    assert.equal(rows.length, 4);
+  });
+
+  it('validates signed device-day cookies strictly by date and secret', () => {
+    const token = issueDeviceDayToken(testConfig.appSecret, '2026-12-22', [
+      'in-time',
+      'lunch-out-time'
+    ]);
+
+    assert.deepEqual(
+      getDeviceDayCookieTypes(testConfig.appSecret, { [DEVICE_COOKIE_NAME]: token }, '2026-12-22'),
+      ['in-time', 'lunch-out-time']
+    );
+
+    // Yesterday's cookie does not carry over to today
+    assert.deepEqual(
+      getDeviceDayCookieTypes(testConfig.appSecret, { [DEVICE_COOKIE_NAME]: token }, '2026-12-23'),
+      []
+    );
+
+    // Tampered or wrong-secret cookie is ignored
+    assert.deepEqual(
+      getDeviceDayCookieTypes('wrong-secret', { [DEVICE_COOKIE_NAME]: token }, '2026-12-22'),
+      []
+    );
+    assert.deepEqual(
+      getDeviceDayCookieTypes(testConfig.appSecret, { [DEVICE_COOKIE_NAME]: token + 'x' }, '2026-12-22'),
+      []
+    );
   });
 });

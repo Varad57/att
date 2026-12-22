@@ -584,6 +584,127 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(emptyWb.getWorksheet('Attendance').rowCount, 1);
   });
 
+  it('blocks duplicate attendance across Incognito mode and different browsers', async () => {
+    const session = await ctx.sessionStore.startSession({
+      minutes: 20,
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const tok = generateQrToken(
+      session.secret,
+      session.id,
+      getSlot(Math.floor(Date.now() / 1000), 30)
+    );
+
+    // 1. Normal Chrome marks in-time for Priya Nair
+    const chromeRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: 'Priya Nair',
+        punchType: 'in-time',
+        deviceId: 'chrome-normal-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(chromeRes.status, 201);
+
+    // 2. Chrome Incognito (fresh deviceId, no cookies) tries same name with extra spaces -> 409
+    const incognitoRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: '  priya   nair ',
+        punchType: 'in-time',
+        deviceId: 'chrome-incognito-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(incognitoRes.status, 409);
+    assert.match((await incognitoRes.json()).error, /In Time attendance already marked today/);
+
+    // 3. Firefox (fresh deviceId, no cookies) tries uppercase name -> 409
+    const firefoxRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: 'PRIYA NAIR',
+        punchType: 'in-time',
+        deviceId: 'firefox-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(firefoxRes.status, 409);
+
+    // 4. Same Incognito tab gets its own cookie when marking for another employee, then blocks second in-time from that tab
+    const incognitoOtherRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: 'Rohan Verma',
+        punchType: 'in-time',
+        deviceId: 'chrome-incognito-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(incognitoOtherRes.status, 201);
+    const incognitoCookie = (incognitoOtherRes.headers.get('set-cookie') || '').split(';')[0];
+
+    const incognitoReplayRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: incognitoCookie },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: 'Neha Patel',
+        punchType: 'in-time',
+        deviceId: 'chrome-incognito-new-uuid',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(incognitoReplayRes.status, 409);
+    assert.equal(
+      (await incognitoReplayRes.json()).error,
+      'In Time attendance already marked today from this device'
+    );
+
+    // 5. Priya Nair marking a different punchType from Safari -> 201
+    const safariLunchRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: tok,
+        name: 'Priya Nair',
+        punchType: 'lunch-out-time',
+        deviceId: 'safari-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(safariLunchRes.status, 201);
+  });
+
   it('enforces rate limiting on login attempts even behind a proxy', async () => {
     const rlCtx = createTestContext();
     const { server: rlServer, baseUrl: rlBase } = await rlCtx.start({ disableRateLimit: false });
