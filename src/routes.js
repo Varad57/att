@@ -12,23 +12,15 @@ const { getTodayDateString } = require('./excel');
 const { PUNCH_TYPES, PUNCH_LABELS } = require('./attendance');
 const {
   ADMIN_COOKIE_NAME,
+  DEVICE_COOKIE_NAME,
+  DEVICE_COOKIE_TTL_MS,
   verifyAdminPassword,
   issueAdminToken,
   requireAdmin,
+  issueDeviceDayToken,
+  getDeviceDayCookieTypes,
   getCookieOptions
 } = require('./auth');
-const {
-  WEBAUTHN_REG_COOKIE,
-  WEBAUTHN_AUTH_COOKIE,
-  CHALLENGE_TTL_MS,
-  getRelyingParty,
-  issueChallengeToken,
-  verifyChallengeToken,
-  createRegistrationOptions,
-  verifyRegistration,
-  createAuthenticationOptions,
-  verifyAuthentication
-} = require('./webauthn');
 
 const NAME_PATTERN = /^[\p{L}\p{M} .'-]+$/u;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -64,16 +56,11 @@ function parseNumberField(value, fallback) {
   return Number.isFinite(num) ? num : NaN;
 }
 
-function isValidEmployeeName(name) {
-  const trimmed = typeof name === 'string' ? name.trim() : '';
-  return trimmed.length >= 2 && trimmed.length <= 60 && NAME_PATTERN.test(trimmed);
-}
-
 /**
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { sessionStore, employeeStore } = services;
+  const { sessionStore } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -93,7 +80,7 @@ function createApp(config, services, options = {}) {
     next();
   });
 
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '10kb' }));
   app.use(cookieParser());
 
   const publicDir = path.resolve(__dirname, '..', 'public');
@@ -101,7 +88,6 @@ function createApp(config, services, options = {}) {
 
   const qrLimiter = createLimiter(60, 60 * 1000, enableRateLimit);
   const attendanceLimiter = createLimiter(20, 60 * 1000, enableRateLimit);
-  const registerLimiter = createLimiter(15, 60 * 1000, enableRateLimit);
   const loginLimiter = createLimiter(5, 60 * 1000, enableRateLimit);
 
   // Public: GET /api/qr
@@ -145,153 +131,25 @@ function createApp(config, services, options = {}) {
     }
   });
 
-  // Public: one-time passkey registration info
-  app.get('/api/register/info', registerLimiter, async (req, res, next) => {
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      const token = typeof req.query.t === 'string' ? req.query.t.trim() : '';
-      const employee = await employeeStore.getEmployeeByRegToken(token);
-      if (!employee) {
-        return res.status(404).json({ error: 'Registration link is invalid, already used, or expired.' });
-      }
-      return res.json({ name: employee.name });
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // Public: start WebAuthn passkey registration
-  app.post('/api/webauthn/register/options', registerLimiter, async (req, res, next) => {
-    try {
-      const { token } = req.body || {};
-      const employee = await employeeStore.getEmployeeByRegToken(token);
-      if (!employee) {
-        return res.status(404).json({ error: 'Registration link is invalid, already used, or expired.' });
-      }
-
-      const rp = getRelyingParty(req, config);
-      const regOptions = await createRegistrationOptions({
-        rpName: rp.rpName,
-        rpID: rp.rpID,
-        employee
-      });
-
-      const challengeCookie = issueChallengeToken(config.appSecret, 'webauthn-reg', {
-        employeeId: employee.id,
-        challenge: regOptions.challenge
-      });
-      res.cookie(
-        WEBAUTHN_REG_COOKIE,
-        challengeCookie,
-        getCookieOptions(CHALLENGE_TTL_MS, Boolean(req.secure))
-      );
-
-      return res.json(regOptions);
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // Public: verify WebAuthn passkey registration and consume one-time link
-  app.post('/api/webauthn/register/verify', registerLimiter, async (req, res, next) => {
-    try {
-      const { token, credential } = req.body || {};
-      const challengeCookie = req.cookies && req.cookies[WEBAUTHN_REG_COOKIE];
-      res.clearCookie(WEBAUTHN_REG_COOKIE, getCookieOptions(undefined, Boolean(req.secure)));
-
-      const challengePayload = verifyChallengeToken(
-        config.appSecret,
-        challengeCookie,
-        'webauthn-reg'
-      );
-      if (!challengePayload) {
-        return res.status(400).json({ error: 'Registration session expired. Please try again.' });
-      }
-
-      const employee = await employeeStore.getEmployeeByRegToken(token);
-      if (!employee || employee.id !== challengePayload.employeeId) {
-        return res.status(404).json({ error: 'Registration link is invalid, already used, or expired.' });
-      }
-
-      const rp = getRelyingParty(req, config);
-      let verifiedCred = null;
-      try {
-        verifiedCred = await verifyRegistration({
-          response: credential,
-          expectedChallenge: challengePayload.challenge,
-          expectedOrigin: rp.origin,
-          expectedRPID: rp.rpID
-        });
-      } catch (_verifyErr) {
-        return res.status(400).json({ error: 'Passkey verification failed. Please try again.' });
-      }
-
-      if (!verifiedCred) {
-        return res.status(400).json({ error: 'Passkey verification failed. Please try again.' });
-      }
-
-      await employeeStore.completeRegistration(employee.id, verifiedCred);
-      return res.json({ ok: true, name: employee.name });
-    } catch (err) {
-      if (err.statusCode) {
-        return res.status(err.statusCode).json({ error: err.message });
-      }
-      return next(err);
-    }
-  });
-
-  // Public: start WebAuthn biometric assertion for daily attendance
-  app.post('/api/webauthn/auth/options', attendanceLimiter, async (req, res, next) => {
-    try {
-      const { sessionId, token } = req.body || {};
-      const session = await sessionStore.getSessionById(sessionId);
-      if (!session || !sessionStore.isOpen(session)) {
-        return res.status(400).json({ error: 'Session is closed' });
-      }
-
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      if (!verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds)) {
-        return res.status(400).json({ error: 'QR expired, please scan again' });
-      }
-
-      const rp = getRelyingParty(req, config);
-      const authOptions = await createAuthenticationOptions({ rpID: rp.rpID });
-
-      const challengeCookie = issueChallengeToken(config.appSecret, 'webauthn-auth', {
-        challenge: authOptions.challenge
-      });
-      res.cookie(
-        WEBAUTHN_AUTH_COOKIE,
-        challengeCookie,
-        getCookieOptions(CHALLENGE_TTL_MS, Boolean(req.secure))
-      );
-
-      return res.json(authOptions);
-    } catch (err) {
-      return next(err);
-    }
-  });
-
-  // Public: POST /api/attendance (Passkey verified)
+  // Public: POST /api/attendance
   app.post('/api/attendance', attendanceLimiter, async (req, res, next) => {
     try {
-      const { sessionId, token, punchType, assertion, lat, lng, accuracy } = req.body || {};
-      const challengeCookie = req.cookies && req.cookies[WEBAUTHN_AUTH_COOKIE];
-      res.clearCookie(WEBAUTHN_AUTH_COOKIE, getCookieOptions(undefined, Boolean(req.secure)));
+      const { sessionId, token, name, punchType, deviceId, lat, lng, accuracy } = req.body || {};
 
-      // 1. Session exists and is open
-      const session = await sessionStore.getSessionById(sessionId);
-      if (!session || !sessionStore.isOpen(session)) {
-        return res.status(400).json({ error: 'Session is closed' });
+      // 1. Name validation
+      const trimmedName = typeof name === 'string' ? name.trim() : '';
+      if (
+        trimmedName.length < 2 ||
+        trimmedName.length > 60 ||
+        !NAME_PATTERN.test(trimmedName)
+      ) {
+        return res.status(400).json({
+          error:
+            'Name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
+        });
       }
 
-      // 2. QR token is valid
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      if (!verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds)) {
-        return res.status(400).json({ error: 'QR expired, please scan again' });
-      }
-
-      // 3. Punch type validation
+      // 1b. Punch type validation
       const normalizedPunchType = typeof punchType === 'string' ? punchType.trim() : '';
       if (!PUNCH_TYPES.includes(normalizedPunchType)) {
         return res.status(400).json({
@@ -299,51 +157,24 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 4. WebAuthn Passkey verification -> identifies employee
-      const challengePayload = verifyChallengeToken(
-        config.appSecret,
-        challengeCookie,
-        'webauthn-auth'
-      );
-      if (!challengePayload) {
-        return res.status(400).json({ error: 'Biometric prompt expired. Please tap Mark attendance again.' });
+      // 2. Session exists and is open
+      const session = await sessionStore.getSessionById(sessionId);
+      if (!session || !sessionStore.isOpen(session)) {
+        return res.status(400).json({ error: 'Session is closed' });
       }
 
-      if (!assertion || typeof assertion !== 'object' || typeof assertion.id !== 'string') {
-        return res.status(400).json({ error: 'Biometric passkey verification is required.' });
+      // 3. Token is valid
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (!verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds)) {
+        return res.status(400).json({ error: 'QR expired, please scan again' });
       }
 
-      const employee = await employeeStore.getEmployeeByCredentialId(assertion.id);
-      if (!employee || !employee.publicKey) {
-        return res.status(401).json({
-          error: 'Unrecognized passkey. Ask your admin for a registration link to register this phone.'
-        });
-      }
-
-      const rp = getRelyingParty(req, config);
-      let authResult = null;
-      try {
-        authResult = await verifyAuthentication({
-          response: assertion,
-          expectedChallenge: challengePayload.challenge,
-          expectedOrigin: rp.origin,
-          expectedRPID: rp.rpID,
-          employee
-        });
-      } catch (_authErr) {
-        return res.status(401).json({ error: 'Biometric verification failed. Please try again.' });
-      }
-
-      if (!authResult) {
-        return res.status(401).json({ error: 'Biometric verification failed. Please try again.' });
-      }
-
-      // 5. lat and lng are valid numbers in range
+      // 4. lat and lng are valid numbers in range
       if (!isValidCoords(lat, lng)) {
         return res.status(400).json({ error: 'Invalid location coordinates' });
       }
 
-      // 6. Reported GPS accuracy is at most MAX_ACCURACY_METERS
+      // 5. Reported GPS accuracy is at most MAX_ACCURACY_METERS
       if (
         typeof accuracy !== 'number' ||
         !Number.isFinite(accuracy) ||
@@ -355,7 +186,7 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 7. Distance to company location is at most session radius
+      // 6. Distance to company location is at most session radius
       const distanceMeters = haversineDistanceMeters(lat, lng, session.lat, session.lng);
       if (distanceMeters > session.radius) {
         return res.status(403).json({
@@ -363,32 +194,65 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 8. Enforce 1 punch per type per employee per day in Postgres
+      // 7. Each punch type once per device per day (up to MAX_DAILY_ATTENDANCE_PER_DEVICE per day)
+      const trimmedDeviceId = typeof deviceId === 'string' ? deviceId.trim() : '';
+      if (!trimmedDeviceId || trimmedDeviceId.length > 100) {
+        return res.status(400).json({ error: 'Valid deviceId is required' });
+      }
+
+      const todayDate = getTodayDateString(config.timezone);
+      const cookieTypes = getDeviceDayCookieTypes(config.appSecret, req.cookies, todayDate);
+      if (cookieTypes.includes(normalizedPunchType)) {
+        return res.status(409).json({
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+        });
+      }
+      if (cookieTypes.length >= config.maxDailyPerDevice) {
+        return res.status(409).json({
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
+        });
+      }
+
       const result = await attendanceStore.appendAttendanceIfAllowed({
-        name: employee.name,
-        employeeId: employee.id,
+        name: trimmedName,
         punchType: normalizedPunchType,
         lat,
         lng,
         distanceMeters,
         accuracy,
-        deviceId: employee.credentialId,
+        deviceId: trimmedDeviceId,
         sessionId: session.id,
         maxDaily: config.maxDailyPerDevice
       });
 
       if (result.duplicateType) {
         return res.status(409).json({
-          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${employee.name}`
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+        });
+      }
+      if (result.duplicateName) {
+        return res.status(409).json({
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${trimmedName}`
         });
       }
       if (result.limitReached) {
         return res.status(409).json({
-          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${employee.name}`
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
+        });
+      }
+      if (result.limitReachedForName) {
+        return res.status(409).json({
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${trimmedName}`
         });
       }
 
-      await employeeStore.updateCredentialCounter(employee.id, authResult.newCounter);
+      const nextCookieTypes = [...new Set([...cookieTypes, ...result.recordedTypes])];
+      const deviceToken = issueDeviceDayToken(config.appSecret, result.row.date, nextCookieTypes);
+      res.cookie(
+        DEVICE_COOKIE_NAME,
+        deviceToken,
+        getCookieOptions(DEVICE_COOKIE_TTL_MS, Boolean(req.secure))
+      );
 
       return res.status(201).json({
         ok: true,
@@ -489,39 +353,30 @@ function createApp(config, services, options = {}) {
     }
   });
 
-  // Admin: employee & passkey management
-  app.get('/api/admin/employees', adminAuth, async (req, res, next) => {
+  // Admin: start session
+  app.post('/api/admin/sessions', adminAuth, async (req, res, next) => {
     try {
-      res.setHeader('Cache-Control', 'no-store');
-      const employees = await employeeStore.listEmployees();
-      return res.json({ employees });
-    } catch (err) {
-      return next(err);
-    }
-  });
+      const body = req.body || {};
+      const minutes = parseNumberField(body.minutes, config.sessionMinutes);
+      const lat = parseNumberField(body.lat, config.companyLat);
+      const lng = parseNumberField(body.lng, config.companyLng);
+      const radius = parseNumberField(body.radius, config.radiusMeters);
 
-  app.post('/api/admin/employees', adminAuth, async (req, res, next) => {
-    try {
-      const { name } = req.body || {};
-      if (!isValidEmployeeName(name)) {
-        return res.status(400).json({
-          error:
-            'Employee name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
-        });
+      if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
+        return res.status(400).json({ error: 'Duration must be between 1 and 1440 minutes' });
       }
-      const { employee, regToken } = await employeeStore.createEmployeeWithRegToken(name.trim());
-      const registrationUrl = `${resolveBaseUrl(req, config)}/register.html?t=${encodeURIComponent(regToken)}`;
-      return res.status(201).json({ employee, registrationUrl });
-    } catch (err) {
-      return next(err);
-    }
-  });
+      if (!isValidCoords(lat, lng)) {
+        return res.status(400).json({ error: 'Valid company latitude and longitude are required' });
+      }
+      if (!Number.isFinite(radius) || radius <= 0) {
+        return res.status(400).json({ error: 'Allowed radius must be a positive number' });
+      }
 
-  app.post('/api/admin/employees/:id/reset-link', adminAuth, async (req, res, next) => {
-    try {
-      const { employee, regToken } = await employeeStore.regenerateRegToken(req.params.id);
-      const registrationUrl = `${resolveBaseUrl(req, config)}/register.html?t=${encodeURIComponent(regToken)}`;
-      return res.json({ employee, registrationUrl });
+      const session = await sessionStore.startSession({ minutes, lat, lng, radius });
+      return res.status(201).json({
+        id: session.id,
+        endsAt: session.endsAt
+      });
     } catch (err) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });
@@ -530,10 +385,15 @@ function createApp(config, services, options = {}) {
     }
   });
 
-  app.delete('/api/admin/employees/:id', adminAuth, async (req, res, next) => {
+  // Admin: end session early
+  app.post('/api/admin/sessions/:id/end', adminAuth, async (req, res, next) => {
     try {
-      const result = await employeeStore.deleteEmployee(req.params.id);
-      return res.json(result);
+      const session = await sessionStore.endSession(req.params.id);
+      return res.json({
+        ok: true,
+        id: session.id,
+        endedAt: session.endedEarlyAt
+      });
     } catch (err) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });

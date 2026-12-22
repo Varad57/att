@@ -14,6 +14,7 @@ const {
 const { haversineDistanceMeters, isValidCoords } = require('../src/geo');
 const { getSlot, generateQrToken, verifyQrToken } = require('../src/token');
 const { sanitizeForExcel, exportRowsToBuffer } = require('../src/excel');
+const { normalizeName } = require('../src/attendance');
 
 const BASE_VALID_ENV = {
   ADMIN_PASSWORD: 'my-strong-password',
@@ -150,5 +151,11 @@ describe('Excel formula-injection escaping and workbook styling', () => {
     assert.equal(wb.getWorksheet('Lunch Out Time').rowCount, 1);
     assert.equal(wb.getWorksheet('Lunch In Time').rowCount, 1);
     assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
+  });
+
+  it('normalizes employee names consistently for daily duplicate checks', () => {
+    assert.equal(normalizeName('Varad Upadhye'), 'varad upadhye');
+    assert.equal(normalizeName('  varad   UPADHYE '), 'varad upadhye');
+    assert.equal(normalizeName("'-Test  User"), '-test user');
   });
 });

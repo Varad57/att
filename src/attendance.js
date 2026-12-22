@@ -15,6 +15,14 @@ const PUNCH_LABELS = {
   'lunch-in-time': 'Lunch In Time'
 };
 
+function normalizeName(name) {
+  return String(name ?? '')
+    .replace(/^'/, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 function mapAttendanceRow(row) {
   return {
     date: String(row.attendance_date),
@@ -26,14 +34,13 @@ function mapAttendanceRow(row) {
     distance: Number(row.distance_m),
     accuracy: Number(row.accuracy_m),
     deviceId: String(row.device_id),
-    employeeId: row.employee_id ? String(row.employee_id) : null,
     sessionId: String(row.session_id)
   };
 }
 
 /**
  * Create an attendance store backed by the Supabase `attendance` table.
- * Enforces each punch_type once per employee (or device) per day in `timezone`.
+ * Enforces each punch_type once per device per day (up to maxDaily = 4 per day).
  */
 function createAttendanceStore(supabase, timezone) {
   async function init() {
@@ -44,34 +51,35 @@ function createAttendanceStore(supabase, timezone) {
     const now = entry.timestamp ? new Date(entry.timestamp) : new Date();
     const { date, time } = formatInTimezone(now, timezone);
     const deviceId = String(entry.deviceId);
-    const employeeId = entry.employeeId ? String(entry.employeeId) : null;
     const punchType = String(entry.punchType || 'in-time');
+    const normalizedEntryName = normalizeName(entry.name);
     const maxDaily =
       typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
 
-    let countQuery = supabase
+    const { data: existingRows, error: countError } = await supabase
       .from('attendance')
-      .select('id, punch_type')
+      .select('id, device_id, punch_type, name')
       .eq('attendance_date', date);
-
-    if (employeeId) {
-      countQuery = countQuery.eq('employee_id', employeeId);
-    } else {
-      countQuery = countQuery.eq('device_id', deviceId);
-    }
-
-    const { data: existingRows, error: countError } = await countQuery;
 
     if (countError) {
       throw new Error(`Failed to check daily attendance count: ${countError.message}`);
     }
 
-    const rowsToday = Array.isArray(existingRows) ? existingRows : [];
-    if (rowsToday.some((r) => r.punch_type === punchType)) {
+    const allToday = Array.isArray(existingRows) ? existingRows : [];
+    const rowsForDevice = allToday.filter((r) => r.device_id === deviceId);
+    if (rowsForDevice.some((r) => r.punch_type === punchType)) {
       return { duplicateType: true, date, punchType };
     }
-    if (rowsToday.length >= maxDaily) {
-      return { limitReached: true, date, count: rowsToday.length };
+    if (rowsForDevice.length >= maxDaily) {
+      return { limitReached: true, date, count: rowsForDevice.length };
+    }
+
+    const rowsForName = allToday.filter((r) => normalizeName(r.name) === normalizedEntryName);
+    if (rowsForName.some((r) => r.punch_type === punchType)) {
+      return { duplicateName: true, date, punchType, name: entry.name };
+    }
+    if (rowsForName.length >= maxDaily) {
+      return { limitReachedForName: true, date, count: rowsForName.length, name: entry.name };
     }
 
     const payload = {
@@ -84,7 +92,6 @@ function createAttendanceStore(supabase, timezone) {
       distance_m: Math.round(entry.distanceMeters),
       accuracy_m: Math.round(entry.accuracy),
       device_id: deviceId,
-      employee_id: employeeId,
       session_id: String(entry.sessionId)
     };
 
@@ -96,16 +103,19 @@ function createAttendanceStore(supabase, timezone) {
 
     if (error) {
       if (error.code === '23505') {
-        return { duplicateType: true, date, punchType };
+        throw new Error(
+          'Database constraint attendance_unique_device_per_day is still active; run ALTER TABLE in supabase/schema.sql'
+        );
       }
       throw new Error(`Failed to record attendance: ${error.message}`);
     }
 
-    const recordedTypes = [...new Set([...rowsToday.map((r) => r.punch_type), punchType])];
+    const recordedTypes = [...new Set([...rowsForDevice.map((r) => r.punch_type), punchType])];
 
     return {
       limitReached: false,
       duplicateType: false,
+      duplicateName: false,
       recordedTypes,
       row: mapAttendanceRow(data)
     };
@@ -147,5 +157,6 @@ function createAttendanceStore(supabase, timezone) {
 module.exports = {
   PUNCH_TYPES,
   PUNCH_LABELS,
+  normalizeName,
   createAttendanceStore
 };

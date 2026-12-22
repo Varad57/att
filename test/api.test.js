@@ -7,12 +7,10 @@ const ExcelJS = require('exceljs');
 
 const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
-const { createEmployeeStore } = require('../src/employees');
 const { createAttendanceStore } = require('../src/attendance');
 const { createApp } = require('../src/routes');
 const { generateQrToken, getSlot } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
-const { createVirtualPasskey } = require('./helpers/virtualPasskey');
 
 function createTestContext(overrides = {}) {
   const config = parseConfig({
@@ -32,21 +30,15 @@ function createTestContext(overrides = {}) {
 
   const { supabase } = createMockSupabase(config);
   const sessionStore = createSessionStore(supabase);
-  const employeeStore = createEmployeeStore(supabase);
   const attendanceStore = createAttendanceStore(supabase, config.timezone);
 
   return {
     config,
     sessionStore,
-    employeeStore,
     attendanceStore,
     async start(appOptions = {}) {
-      await Promise.all([sessionStore.init(), employeeStore.init(), attendanceStore.init()]);
-      const app = createApp(
-        config,
-        { sessionStore, employeeStore, attendanceStore },
-        appOptions
-      );
+      await Promise.all([sessionStore.init(), attendanceStore.init()]);
+      const app = createApp(config, { sessionStore, attendanceStore }, appOptions);
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -65,64 +57,7 @@ async function loginAdmin(baseUrl, password = 'admin-test-password') {
   return { res, cookie: setCookie.split(';')[0], setCookie };
 }
 
-async function registerEmployeePasskey(baseUrl, adminCookie, name) {
-  const createRes = await fetch(`${baseUrl}/api/admin/employees`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', cookie: adminCookie },
-    body: JSON.stringify({ name })
-  });
-  assert.equal(createRes.status, 201);
-  const { employee, registrationUrl } = await createRes.json();
-  const regToken = new URL(registrationUrl).searchParams.get('t');
-
-  const optRes = await fetch(`${baseUrl}/api/webauthn/register/options`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ token: regToken })
-  });
-  assert.equal(optRes.status, 200);
-  const options = await optRes.json();
-  const regCookie = (optRes.headers.get('set-cookie') || '').split(';')[0];
-
-  const passkey = createVirtualPasskey();
-  const parsedBase = new URL(baseUrl);
-  const credential = passkey.createRegistrationResponse({
-    challenge: options.challenge,
-    rpId: parsedBase.hostname,
-    origin: parsedBase.origin
-  });
-
-  const verifyRes = await fetch(`${baseUrl}/api/webauthn/register/verify`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', cookie: regCookie },
-    body: JSON.stringify({ token: regToken, credential })
-  });
-  assert.equal(verifyRes.status, 200);
-
-  return { employee, regToken, passkey };
-}
-
-async function getAuthAssertion(baseUrl, sessionId, token, passkey, userId) {
-  const optRes = await fetch(`${baseUrl}/api/webauthn/auth/options`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId, token })
-  });
-  assert.equal(optRes.status, 200);
-  const options = await optRes.json();
-  const authCookie = (optRes.headers.get('set-cookie') || '').split(';')[0];
-  const parsedBase = new URL(baseUrl);
-
-  const assertion = passkey.createAuthenticationResponse({
-    challenge: options.challenge,
-    rpId: parsedBase.hostname,
-    origin: parsedBase.origin,
-    userId
-  });
-  return { assertion, authCookie };
-}
-
-describe('QR and Passkey attendance API (Supabase-backed)', () => {
+describe('QR and attendance API (Supabase-backed)', () => {
   let ctx;
   let server;
   let baseUrl;
@@ -174,31 +109,53 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
     assert.equal('secret' in body, false);
   });
 
-  it('enforces one-time registration link, Passkey verification, validation rules, and blocks Incognito duplicates', async () => {
-    const { cookie: adminCookie } = await loginAdmin(baseUrl);
-    const { employee, regToken, passkey } = await registerEmployeePasskey(
-      baseUrl,
-      adminCookie,
-      'आरव शर्मा'
-    );
-
-    // One-time registration link cannot be reused
-    const reuseInfo = await fetch(`${baseUrl}/api/register/info?t=${encodeURIComponent(regToken)}`);
-    assert.equal(reuseInfo.status, 404);
-
-    // Closed session rejects attendance
+  it('enforces all POST /api/attendance validation rules in order', async () => {
+    // Rule 1: invalid name
     let res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'missing', token: 'bad', name: 'A' })
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /Name/);
+
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'missing', token: 'bad', name: 'User123' })
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /Name/);
+
+    // Rule 1b: missing/invalid punchType
+    res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: 'nonexistent',
         token: 'bad',
+        name: "Ángel O'Connor-Smith",
+        punchType: 'invalid-type'
+      })
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /in-time/);
+
+    // Rule 2: session missing or closed
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'nonexistent',
+        token: 'bad',
+        name: "Ángel O'Connor-Smith",
         punchType: 'in-time'
       })
     });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error, 'Session is closed');
 
+    // Start session
     const session = await ctx.sessionStore.startSession({
       minutes: 20,
       lat: 28.6139,
@@ -211,170 +168,96 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
       getSlot(Math.floor(Date.now() / 1000), 30)
     );
 
-    // Invalid QR token rejected
+    // Rule 3: invalid token
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: session.id,
         token: '0000000000000000',
-        punchType: 'in-time'
+        name: 'Aarav Sharma',
+        punchType: 'in-time',
+        deviceId: 'dev-1',
+        lat: 999,
+        lng: 999
       })
     });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error, 'QR expired, please scan again');
 
-    // Invalid punchType rejected
+    // Rule 4: invalid coordinates
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: session.id,
         token: validToken,
-        punchType: 'invalid-type'
+        name: 'Aarav Sharma',
+        punchType: 'in-time',
+        deviceId: 'dev-1',
+        lat: 95,
+        lng: 77.209,
+        accuracy: 10
       })
     });
     assert.equal(res.status, 400);
-    assert.match((await res.json()).error, /in-time/);
+    assert.match((await res.json()).error, /coordinates/i);
 
-    // Missing biometric prompt / cookie rejected
+    // Rule 5: accuracy > MAX_ACCURACY_METERS
     res = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         sessionId: session.id,
         token: validToken,
-        punchType: 'in-time'
+        name: 'Aarav Sharma',
+        punchType: 'in-time',
+        deviceId: 'dev-1',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 150
       })
     });
     assert.equal(res.status, 400);
-    assert.match((await res.json()).error, /Biometric/);
+    assert.equal(
+      (await res.json()).error,
+      'Location is not accurate enough, move near a window or outdoors and try again'
+    );
 
-    // Unregistered passkey rejected
-    const roguePasskey = createVirtualPasskey();
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        roguePasskey,
-        'rogue'
-      );
+    // Rule 6: outside radius -> 403
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Aarav Sharma',
+        punchType: 'in-time',
+        deviceId: 'dev-1',
+        lat: 28.616,
+        lng: 77.209,
+        accuracy: 15
+      })
+    });
+    assert.equal(res.status, 403);
+    assert.match((await res.json()).error, /^You are \d+ m away; you must be within 100 m$/);
+
+    // Valid submissions succeed for each of the 4 boxes once per day per device
+    const allTypes = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
+    let deviceCookie = '';
+    for (const punchType of allTypes) {
       res = await fetch(`${baseUrl}/api/attendance`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
+        headers: {
+          'content-type': 'application/json',
+          ...(deviceCookie ? { cookie: deviceCookie } : {})
+        },
         body: JSON.stringify({
           sessionId: session.id,
           token: validToken,
-          punchType: 'in-time',
-          assertion,
-          lat: 28.6139,
-          lng: 77.209,
-          accuracy: 10
-        })
-      });
-      assert.equal(res.status, 401);
-      assert.match((await res.json()).error, /Unrecognized passkey/);
-    }
-
-    // Invalid coords rejected
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        passkey,
-        employee.id
-      );
-      res = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: session.id,
-          token: validToken,
-          punchType: 'in-time',
-          assertion,
-          lat: 95,
-          lng: 77.209,
-          accuracy: 10
-        })
-      });
-      assert.equal(res.status, 400);
-      assert.match((await res.json()).error, /coordinates/i);
-    }
-
-    // Accuracy > MAX_ACCURACY_METERS rejected
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        passkey,
-        employee.id
-      );
-      res = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: session.id,
-          token: validToken,
-          punchType: 'in-time',
-          assertion,
-          lat: 28.6139,
-          lng: 77.209,
-          accuracy: 150
-        })
-      });
-      assert.equal(res.status, 400);
-      assert.equal(
-        (await res.json()).error,
-        'Location is not accurate enough, move near a window or outdoors and try again'
-      );
-    }
-
-    // Outside radius -> 403
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        passkey,
-        employee.id
-      );
-      res = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: session.id,
-          token: validToken,
-          punchType: 'in-time',
-          assertion,
-          lat: 28.616,
-          lng: 77.209,
-          accuracy: 15
-        })
-      });
-      assert.equal(res.status, 403);
-      assert.match((await res.json()).error, /^You are \d+ m away; you must be within 100 m$/);
-    }
-
-    // All 4 punch types succeed once per day, identified automatically from Passkey
-    for (const punchType of ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time']) {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        passkey,
-        employee.id
-      );
-      res = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: session.id,
-          token: validToken,
+          name: 'आरव शर्मा',
           punchType,
-          assertion,
+          deviceId: 'dev-1',
           lat: 28.614,
           lng: 77.209,
           accuracy: 12
@@ -382,38 +265,159 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
       });
       assert.equal(res.status, 201);
       const body = await res.json();
-      assert.equal(body.row.name, 'आरव शर्मा');
       assert.equal(body.row.punchType, punchType);
+      const setCookie = res.headers.get('set-cookie') || '';
+      assert.match(setCookie.toLowerCase(), /httponly/);
+      assert.match(setCookie.toLowerCase(), /samesite=strict/);
+      deviceCookie = setCookie.split(';')[0];
     }
 
-    // Incognito / second browser replay with NO prior device cookie -> STILL blocked 409!
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        session.id,
-        validToken,
-        passkey,
-        employee.id
-      );
+    // Rule 7a: repeating any type with same deviceId without cookie -> 409
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Someone Else',
+        punchType: 'in-time',
+        deviceId: 'dev-1',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).error, 'In Time attendance already marked today from this device');
+
+    // Rule 7b: new deviceId (localStorage cleared) WITH cookie -> 409
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: deviceCookie },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Someone Else',
+        punchType: 'out-time',
+        deviceId: 'brand-new-device-id',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).error, 'Out Time attendance already marked today from this device');
+
+    // Also verify partial localStorage clear tracks marked types in cookie
+    let partialCookie = '';
+    for (const punchType of ['in-time', 'lunch-out-time']) {
       res = await fetch(`${baseUrl}/api/attendance`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
+        headers: {
+          'content-type': 'application/json',
+          ...(partialCookie ? { cookie: partialCookie } : {})
+        },
         body: JSON.stringify({
           sessionId: session.id,
           token: validToken,
-          punchType: 'in-time',
-          assertion,
+          name: 'Partial User',
+          punchType,
+          deviceId: 'dev-partial-a',
           lat: 28.614,
           lng: 77.209,
           accuracy: 12
         })
       });
-      assert.equal(res.status, 409);
-      assert.equal(
-        (await res.json()).error,
-        'In Time attendance already marked today for आरव शर्मा'
-      );
+      assert.equal(res.status, 201);
+      partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
     }
+    // Same type after clearing localStorage -> 409
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: partialCookie },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Partial User',
+        punchType: 'in-time',
+        deviceId: 'dev-partial-b',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
+
+    // Remaining types succeed with new deviceId
+    for (const punchType of ['lunch-in-time', 'out-time']) {
+      res = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: partialCookie },
+        body: JSON.stringify({
+          sessionId: session.id,
+          token: validToken,
+          name: 'Partial User',
+          punchType,
+          deviceId: 'dev-partial-b',
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 12
+        })
+      });
+      assert.equal(res.status, 201);
+      partialCookie = (res.headers.get('set-cookie') || '').split(';')[0];
+    }
+
+    // Rule 7c: same employee name from Incognito/another browser (new deviceId, no cookie) -> 409 for same punchType
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'Varad Upadhye',
+        punchType: 'in-time',
+        deviceId: 'incognito-dev-1',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 201);
+
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: '  varad   UPADHYE  ',
+        punchType: 'in-time',
+        deviceId: 'other-browser-dev-2',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).error, /In Time attendance already marked today for/);
+
+    // Different punchType for the same name still succeeds
+    res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: session.id,
+        token: validToken,
+        name: 'varad upadhye',
+        punchType: 'lunch-out-time',
+        deviceId: 'other-browser-dev-3',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
+      })
+    });
+    assert.equal(res.status, 201);
 
     // Closed early session rejects submissions
     await ctx.sessionStore.endSession(session.id);
@@ -423,14 +427,19 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
       body: JSON.stringify({
         sessionId: session.id,
         token: validToken,
-        punchType: 'in-time'
+        name: 'Another Person',
+        punchType: 'in-time',
+        deviceId: 'dev-2',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 12
       })
     });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error, 'Session is closed');
   });
 
-  it('handles admin auth, employee reset-link, location settings, filtered table, and Excel export', async () => {
+  it('handles admin auth, location settings update, attendance table, and Excel export', async () => {
     const unauth = await fetch(`${baseUrl}/api/admin/attendance`);
     assert.equal(unauth.status, 401);
 
@@ -444,97 +453,75 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
     assert.doesNotMatch(setCookie.toLowerCase(), /max-age=/);
     assert.doesNotMatch(setCookie.toLowerCase(), /expires=/);
 
-    const emp1 = await registerEmployeePasskey(baseUrl, cookie, '-Formula Name');
-    const emp2 = await registerEmployeePasskey(baseUrl, cookie, 'In User');
-
-    const empListRes = await fetch(`${baseUrl}/api/admin/employees`, { headers: { cookie } });
-    assert.equal(empListRes.status, 200);
-    const { employees } = await empListRes.json();
-    assert.equal(employees.length, 2);
-    assert.equal(employees[0].registered, true);
-
     const settingsRes = await fetch(`${baseUrl}/api/admin/settings`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({ lat: 15.3597, lng: 75.1361, radius: 150 })
     });
     assert.equal(settingsRes.status, 200);
+    const settingsJson = await settingsRes.json();
+    assert.equal(settingsJson.ok, true);
+    assert.equal(settingsJson.session.lat, 15.3597);
+    assert.equal(settingsJson.session.lng, 75.1361);
+    assert.equal(settingsJson.session.radius, 150);
+
+    const sessionInfoRes = await fetch(`${baseUrl}/api/admin/session`, {
+      headers: { cookie }
+    });
+    assert.equal(sessionInfoRes.status, 200);
+    const sessionInfo = await sessionInfoRes.json();
+    assert.equal(sessionInfo.activeSession.lat, 15.3597);
+    assert.equal(sessionInfo.activeSession.radius, 150);
 
     const active = await ctx.sessionStore.getActiveSession();
     const tok = generateQrToken(active.secret, active.id, getSlot(Math.floor(Date.now() / 1000), 30));
 
-    // Old coordinates rejected against updated geofence
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        active.id,
-        tok,
-        emp1.passkey,
-        emp1.employee.id
-      );
-      const oldLocRes = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: active.id,
-          token: tok,
-          punchType: 'in-time',
-          assertion,
-          lat: 28.6139,
-          lng: 77.209,
-          accuracy: 10
-        })
-      });
-      assert.equal(oldLocRes.status, 403);
-    }
+    // Old coordinates are now rejected against the updated geofence
+    const oldLocRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Out User',
+        punchType: 'in-time',
+        deviceId: 'dev-old-loc',
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(oldLocRes.status, 403);
 
-    // Valid check-ins for emp1 (lunch-out-time) and emp2 (in-time)
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        active.id,
-        tok,
-        emp1.passkey,
-        emp1.employee.id
-      );
-      const r1 = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: active.id,
-          token: tok,
-          punchType: 'lunch-out-time',
-          assertion,
-          lat: 15.3597,
-          lng: 75.1361,
-          accuracy: 10
-        })
-      });
-      assert.equal(r1.status, 201);
-    }
-    {
-      const { assertion, authCookie } = await getAuthAssertion(
-        baseUrl,
-        active.id,
-        tok,
-        emp2.passkey,
-        emp2.employee.id
-      );
-      const r2 = await fetch(`${baseUrl}/api/attendance`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: authCookie },
-        body: JSON.stringify({
-          sessionId: active.id,
-          token: tok,
-          punchType: 'in-time',
-          assertion,
-          lat: 15.3597,
-          lng: 75.1361,
-          accuracy: 10
-        })
-      });
-      assert.equal(r2.status, 201);
-    }
+    await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: '-Formula Name',
+        punchType: 'lunch-out-time',
+        deviceId: 'dev-export-1',
+        lat: 15.3597,
+        lng: 75.1361,
+        accuracy: 10
+      })
+    });
+
+    await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'In User',
+        punchType: 'in-time',
+        deviceId: 'dev-export-2',
+        lat: 15.3597,
+        lng: 75.1361,
+        accuracy: 10
+      })
+    });
 
     const listRes = await fetch(`${baseUrl}/api/admin/attendance`, { headers: { cookie } });
     assert.equal(listRes.status, 200);
@@ -543,9 +530,10 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
     assert.equal(rows[0].punchType, 'lunch-out-time');
     assert.equal(rows[0].name, "'-Formula Name");
 
-    const filteredListRes = await fetch(`${baseUrl}/api/admin/attendance?type=in-time`, {
-      headers: { cookie }
-    });
+    const filteredListRes = await fetch(
+      `${baseUrl}/api/admin/attendance?type=in-time`,
+      { headers: { cookie } }
+    );
     assert.equal(filteredListRes.status, 200);
     const filteredList = await filteredListRes.json();
     assert.equal(filteredList.rows.length, 1);
@@ -553,33 +541,47 @@ describe('QR and Passkey attendance API (Supabase-backed)', () => {
 
     const exportAll = await fetch(`${baseUrl}/api/admin/export`, { headers: { cookie } });
     assert.equal(exportAll.status, 200);
+    assert.equal(
+      exportAll.headers.get('content-disposition'),
+      'attachment; filename="attendance-all.xlsx"'
+    );
     const buf = Buffer.from(await exportAll.arrayBuffer());
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
-    assert.equal(wb.getWorksheet('Attendance').rowCount, 3);
+    const ws = wb.getWorksheet('Attendance');
+    assert.equal(ws.rowCount, 3);
+    assert.equal(ws.getRow(2).getCell(3).value, 'lunch-out-time');
+    assert.equal(ws.getRow(2).getCell(4).value, "'-Formula Name");
     assert.equal(wb.getWorksheet('In Time').rowCount, 2);
     assert.equal(wb.getWorksheet('Lunch Out Time').rowCount, 2);
     assert.equal(wb.getWorksheet('Lunch In Time').rowCount, 1);
     assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
 
-    const exportFiltered = await fetch(`${baseUrl}/api/admin/export?type=lunch-out-time`, {
-      headers: { cookie }
-    });
+    const exportFiltered = await fetch(
+      `${baseUrl}/api/admin/export?type=lunch-out-time`,
+      { headers: { cookie } }
+    );
     assert.equal(exportFiltered.status, 200);
     assert.equal(
       exportFiltered.headers.get('content-disposition'),
       'attachment; filename="attendance-all-lunch-out-time.xlsx"'
     );
+    const filteredWb = new ExcelJS.Workbook();
+    await filteredWb.xlsx.load(Buffer.from(await exportFiltered.arrayBuffer()));
+    assert.equal(filteredWb.worksheets.length, 1);
+    assert.equal(filteredWb.getWorksheet('Attendance').rowCount, 2);
 
-    // Resetting employee link clears old passkey
-    const resetRes = await fetch(
-      `${baseUrl}/api/admin/employees/${emp1.employee.id}/reset-link`,
-      { method: 'POST', headers: { cookie } }
+    const exportDate = await fetch(`${baseUrl}/api/admin/export?date=2099-01-01`, {
+      headers: { cookie }
+    });
+    assert.equal(exportDate.status, 200);
+    assert.equal(
+      exportDate.headers.get('content-disposition'),
+      'attachment; filename="attendance-2099-01-01.xlsx"'
     );
-    assert.equal(resetRes.status, 200);
-    const resetData = await resetRes.json();
-    assert.equal(resetData.employee.registered, false);
-    assert.equal(resetData.employee.hasPendingLink, true);
+    const emptyWb = new ExcelJS.Workbook();
+    await emptyWb.xlsx.load(Buffer.from(await exportDate.arrayBuffer()));
+    assert.equal(emptyWb.getWorksheet('Attendance').rowCount, 1);
   });
 
   it('enforces rate limiting on login attempts even behind a proxy', async () => {
