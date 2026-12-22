@@ -9,7 +9,7 @@ const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
 const { createApp } = require('../src/routes');
-const { generateQrToken, getSlot } = require('../src/token');
+const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
 
 function createTestContext(overrides = {}) {
@@ -90,23 +90,37 @@ describe('QR and attendance API (Supabase-backed)', () => {
 
     assert.equal(body.open, true);
     assert.equal(body.alwaysOpen, true);
+    assert.equal(body.staticQr, true);
     assert.ok(body.qrDataUrl.startsWith('data:image/png;base64,'));
     assert.equal(typeof body.secondsLeft, 'number');
     assert.ok(body.secondsLeft > 0);
     assert.ok(body.sessionEndsAt);
 
+    // Second fetch produces the exact same static QR image
+    const openRes2 = await fetch(`${baseUrl}/api/qr?p=lunch-out-time`);
+    const body2 = await openRes2.json();
+    assert.equal(body2.qrDataUrl, body.qrDataUrl);
+
     const active = await ctx.sessionStore.getActiveSession();
-    const currentTok = generateQrToken(
-      active.secret,
-      active.id,
-      getSlot(Math.floor(Date.now() / 1000), 30)
-    );
+    const staticTok = generateStaticQrToken(active.secret, active.id);
     const serialized = JSON.stringify(body);
     assert.equal(serialized.includes(active.secret), false);
     assert.equal(serialized.includes(ctx.config.appSecret), false);
-    assert.equal(serialized.includes(currentTok), false);
+    assert.equal(serialized.includes(staticTok), false);
     assert.equal('token' in body, false);
     assert.equal('secret' in body, false);
+
+    // Optional rotating mode when QR_STATIC=false
+    const rotCtx = createTestContext({ QR_STATIC: 'false' });
+    const startedRot = await rotCtx.start({ disableRateLimit: true });
+    try {
+      const rotRes = await fetch(`${startedRot.baseUrl}/api/qr`);
+      assert.equal(rotRes.status, 200);
+      const rotBody = await rotRes.json();
+      assert.equal(rotBody.staticQr, false);
+    } finally {
+      await new Promise((resolve) => startedRot.server.close(resolve));
+    }
   });
 
   it('enforces all POST /api/attendance validation rules in order', async () => {
@@ -162,11 +176,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
       lng: 77.209,
       radius: 100
     });
-    const validToken = generateQrToken(
-      session.secret,
-      session.id,
-      getSlot(Math.floor(Date.now() / 1000), 30)
-    );
+    const validToken = generateStaticQrToken(session.secret, session.id);
 
     // Rule 3: invalid token
     res = await fetch(`${baseUrl}/api/attendance`, {
@@ -474,7 +484,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(sessionInfo.activeSession.radius, 150);
 
     const active = await ctx.sessionStore.getActiveSession();
-    const tok = generateQrToken(active.secret, active.id, getSlot(Math.floor(Date.now() / 1000), 30));
+    const tok = generateStaticQrToken(active.secret, active.id);
 
     // Old coordinates are now rejected against the updated geofence
     const oldLocRes = await fetch(`${baseUrl}/api/attendance`, {
@@ -591,11 +601,7 @@ describe('QR and attendance API (Supabase-backed)', () => {
       lng: 77.209,
       radius: 100
     });
-    const tok = generateQrToken(
-      session.secret,
-      session.id,
-      getSlot(Math.floor(Date.now() / 1000), 30)
-    );
+    const tok = generateStaticQrToken(session.secret, session.id);
 
     // 1. Normal Chrome marks in-time for Priya Nair
     const chromeRes = await fetch(`${baseUrl}/api/attendance`, {

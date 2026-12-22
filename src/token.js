@@ -30,6 +30,28 @@ function generateQrToken(sessionSecret, sessionId, slot) {
 }
 
 /**
+ * Generate a permanent 16-hex-character HMAC-SHA256 static QR token for an always-open session.
+ */
+function generateStaticQrToken(sessionSecret, sessionId) {
+  return crypto
+    .createHmac('sha256', sessionSecret)
+    .update(`${sessionId}:static`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
+ * Verify a static QR token in constant time.
+ */
+function verifyStaticQrToken(sessionSecret, sessionId, candidateToken) {
+  if (typeof candidateToken !== 'string' || !/^[0-9a-f]{16}$/.test(candidateToken)) {
+    return false;
+  }
+  const expected = generateStaticQrToken(sessionSecret, sessionId);
+  return constantTimeEqual(expected, candidateToken);
+}
+
+/**
  * Verify a QR token against the current and immediately preceding rotation slots in constant time.
  */
 function verifyQrToken(
@@ -91,6 +113,8 @@ module.exports = {
   constantTimeEqual,
   getSlot,
   generateQrToken,
+  generateStaticQrToken,
+  verifyStaticQrToken,
   verifyQrToken,
   signPayload,
   verifyPayload

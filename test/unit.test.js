@@ -12,7 +12,13 @@ const {
   EXAMPLE_SUPABASE_SERVICE_ROLE_KEY
 } = require('../src/config');
 const { haversineDistanceMeters, isValidCoords } = require('../src/geo');
-const { getSlot, generateQrToken, verifyQrToken } = require('../src/token');
+const {
+  getSlot,
+  generateQrToken,
+  generateStaticQrToken,
+  verifyStaticQrToken,
+  verifyQrToken
+} = require('../src/token');
 const { sanitizeForExcel, exportRowsToBuffer } = require('../src/excel');
 const { normalizeName, createAttendanceStore } = require('../src/attendance');
 const {
@@ -115,6 +121,16 @@ describe('QR token rotation', () => {
     assert.equal(verifyQrToken(secret, sessionId, olderTok, nowSeconds, 30), false);
     assert.equal(verifyQrToken(secret, sessionId, futureTok, nowSeconds, 30), false);
     assert.equal(verifyQrToken(secret, sessionId, 'not-a-valid-hex!', nowSeconds, 30), false);
+  });
+
+  it('generates and verifies static QR tokens consistently', () => {
+    const staticTok = generateStaticQrToken(secret, sessionId);
+    assert.equal(staticTok.length, 16);
+    assert.equal(staticTok, generateStaticQrToken(secret, sessionId));
+    assert.equal(verifyStaticQrToken(secret, sessionId, staticTok), true);
+    assert.equal(verifyStaticQrToken(secret, 'other-session', staticTok), false);
+    assert.equal(verifyStaticQrToken(secret, sessionId, '0000000000000000'), false);
+    assert.equal(verifyStaticQrToken(secret, sessionId, 'not-valid'), false);
   });
 });
 

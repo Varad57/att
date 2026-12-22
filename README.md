@@ -89,7 +89,8 @@ Deploying to Vercel automatically gives you **HTTPS**, which solves phone GPS pe
 | `COMPANY_LNG` | `77.2090` | Default office longitude. |
 | `RADIUS_METERS` | `100` | Default allowed distance from the office in meters. |
 | `SESSION_MINUTES` | `20` | Default attendance session duration in minutes. |
-| `QR_ROTATE_SECONDS` | `30` | How often the QR token rotates in seconds. |
+| `QR_STATIC` | `true` | Keep a single permanent QR (`true`) that can be printed/displayed continuously; set to `false` to rotate every `QR_ROTATE_SECONDS`. |
+| `QR_ROTATE_SECONDS` | `30` | How often the QR token rotates in seconds when `QR_STATIC=false`. |
 | `MAX_ACCURACY_METERS` | `100` | Maximum phone GPS accuracy radius accepted. |
 | `TIMEZONE` | `Asia/Kolkata` | IANA timezone used for dates, timestamps, and the daily duplicate check. |
 | `PORT` | `3000` | HTTP port for local `npm start` (ignored on Vercel). |

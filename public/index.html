@@ -59,6 +59,7 @@
 
       let sessionEndsAtMs = null;
       let isAlwaysOpen = false;
+      let isStaticQr = false;
 
       function getSelectedPunchType() {
         const selected = punchInputs.find((input) => input.checked);
@@ -80,11 +81,16 @@
       function showClosed() {
         sessionEndsAtMs = null;
         isAlwaysOpen = false;
+        isStaticQr = false;
         openEl.classList.add('hidden');
         closedEl.classList.remove('hidden');
       }
 
       function updateCountdown() {
+        if (isStaticQr) {
+          countdownEl.textContent = 'Static QR — scan anytime within office radius';
+          return;
+        }
         if (isAlwaysOpen) {
           countdownEl.textContent = 'QR updates automatically every 30 seconds';
           return;
@@ -113,8 +119,11 @@
             showClosed();
             return;
           }
-          qrImgEl.src = data.qrDataUrl;
+          if (qrImgEl.getAttribute('src') !== data.qrDataUrl) {
+            qrImgEl.src = data.qrDataUrl;
+          }
           isAlwaysOpen = Boolean(data.alwaysOpen);
+          isStaticQr = Boolean(data.staticQr);
           sessionEndsAtMs = isAlwaysOpen ? null : Date.parse(data.sessionEndsAt);
           closedEl.classList.add('hidden');
           openEl.classList.remove('hidden');

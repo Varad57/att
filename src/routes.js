@@ -7,7 +7,13 @@ const rateLimit = require('express-rate-limit');
 const QRCode = require('qrcode');
 
 const { isValidCoords, haversineDistanceMeters } = require('./geo');
-const { getSlot, generateQrToken, verifyQrToken } = require('./token');
+const {
+  getSlot,
+  generateQrToken,
+  generateStaticQrToken,
+  verifyStaticQrToken,
+  verifyQrToken
+} = require('./token');
 const { getTodayDateString } = require('./excel');
 const { PUNCH_TYPES, PUNCH_LABELS } = require('./attendance');
 const {
@@ -108,8 +114,9 @@ function createApp(config, services, options = {}) {
       }
 
       const nowSeconds = Math.floor(nowMs / 1000);
-      const slot = getSlot(nowSeconds, config.qrRotateSeconds);
-      const token = generateQrToken(session.secret, session.id, slot);
+      const token = config.qrStatic
+        ? generateStaticQrToken(session.secret, session.id)
+        : generateQrToken(session.secret, session.id, getSlot(nowSeconds, config.qrRotateSeconds));
       const baseUrl = resolveBaseUrl(req, config);
       const requestedType = typeof req.query.p === 'string' ? req.query.p.trim() : '';
       const punchParam = PUNCH_TYPES.includes(requestedType)
@@ -122,6 +129,7 @@ function createApp(config, services, options = {}) {
       return res.json({
         open: true,
         alwaysOpen: true,
+        staticQr: config.qrStatic,
         qrDataUrl,
         secondsLeft,
         sessionEndsAt: session.endsAt
@@ -165,7 +173,10 @@ function createApp(config, services, options = {}) {
 
       // 3. Token is valid
       const nowSeconds = Math.floor(Date.now() / 1000);
-      if (!verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds)) {
+      const isValidToken = config.qrStatic
+        ? verifyStaticQrToken(session.secret, session.id, token)
+        : verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds);
+      if (!isValidToken) {
         return res.status(400).json({ error: 'QR expired, please scan again' });
       }
 

@@ -9,7 +9,7 @@ const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
 const { createApp } = require('../src/routes');
-const { generateQrToken, getSlot } = require('../src/token');
+const { generateStaticQrToken } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
 
 describe('attendance concurrency', () => {
@@ -41,11 +41,7 @@ describe('attendance concurrency', () => {
         lng: 77.209,
         radius: 100
       });
-      const token = generateQrToken(
-        session.secret,
-        session.id,
-        getSlot(Math.floor(Date.now() / 1000), config.qrRotateSeconds)
-      );
+      const token = generateStaticQrToken(session.secret, session.id);
 
       const requests = Array.from({ length: 50 }, (_, i) =>
         fetch(`${baseUrl}/api/attendance`, {

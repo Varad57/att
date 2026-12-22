@@ -62,10 +62,15 @@
 
       <!-- Always-Open Live QR Card -->
       <section id="qr-card" class="card hidden text-center">
-        <h2 style="margin-bottom: 6px;">Live Attendance QR</h2>
-        <p class="muted">Projector view — always open, QR rotates every 30 seconds</p>
+        <h2 style="margin-bottom: 6px;">Attendance QR</h2>
+        <p id="admin-qr-subtitle" class="muted">Static QR — print or display at the office entrance</p>
         <div class="qr-wrap">
-          <img id="admin-qr-img" class="qr-image" src="" alt="Live Attendance QR">
+          <img id="admin-qr-img" class="qr-image" src="" alt="Attendance QR">
+        </div>
+        <div class="actions-row" style="justify-content: center; margin-top: 8px;">
+          <a id="download-qr-btn" class="btn btn-secondary" href="#" download="attendance-qr.png">
+            Download QR PNG
+          </a>
         </div>
       </section>
 
@@ -156,7 +161,9 @@
       const saveSettingsBtn = document.getElementById('save-settings-btn');
 
       const qrCard = document.getElementById('qr-card');
+      const adminQrSubtitle = document.getElementById('admin-qr-subtitle');
       const adminQrImg = document.getElementById('admin-qr-img');
+      const downloadQrBtn = document.getElementById('download-qr-btn');
 
       const exportDateInput = document.getElementById('export-date');
       const exportTypeSelect = document.getElementById('export-type');
@@ -203,9 +210,16 @@
           if (!data.open) {
             qrCard.classList.add('hidden');
             adminQrImg.src = '';
+            downloadQrBtn.href = '#';
             return;
           }
-          adminQrImg.src = data.qrDataUrl;
+          if (adminQrImg.getAttribute('src') !== data.qrDataUrl) {
+            adminQrImg.src = data.qrDataUrl;
+            downloadQrBtn.href = data.qrDataUrl;
+          }
+          adminQrSubtitle.textContent = data.staticQr
+            ? 'Static QR — print or display at the office entrance'
+            : 'Projector view — always open, QR rotates every 30 seconds';
           qrCard.classList.remove('hidden');
         } catch (_err) {
           // Ignore transient poll errors

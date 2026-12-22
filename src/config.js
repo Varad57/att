@@ -90,6 +90,10 @@ function parseConfig(env = process.env) {
     companyLng: parseOptionalCoord(env.COMPANY_LNG, 'COMPANY_LNG', -180, 180),
     radiusMeters: parsePositiveNumber(env.RADIUS_METERS, 'RADIUS_METERS', 100),
     sessionMinutes: parsePositiveNumber(env.SESSION_MINUTES, 'SESSION_MINUTES', 20),
+    qrStatic:
+      typeof env.QR_STATIC === 'string'
+        ? env.QR_STATIC.trim().toLowerCase() !== 'false'
+        : true,
     qrRotateSeconds: parsePositiveNumber(env.QR_ROTATE_SECONDS, 'QR_ROTATE_SECONDS', 30),
     maxAccuracyMeters: parsePositiveNumber(env.MAX_ACCURACY_METERS, 'MAX_ACCURACY_METERS', 100),
     maxDailyPerDevice: parsePositiveNumber(
