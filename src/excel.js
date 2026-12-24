@@ -363,14 +363,16 @@ function addDailyLogWorksheet(workbook, dailyRecords) {
 
 function buildWorkbookFromRows(rows, options = {}) {
   const workbook = new ExcelJS.Workbook();
-  addAttendanceWorksheet(workbook, SHEET_NAME, rows);
 
   if (!options.punchType) {
     addDailyLogWorksheet(workbook, buildDailyAttendanceRecords(rows));
+    addAttendanceWorksheet(workbook, SHEET_NAME, rows);
     for (const def of TYPE_SHEETS) {
       const subset = rows.filter((r) => r.punchType === def.type);
       addAttendanceWorksheet(workbook, def.name, subset);
     }
+  } else {
+    addAttendanceWorksheet(workbook, SHEET_NAME, rows);
   }
 
   return workbook;
