@@ -127,19 +127,27 @@
         </div>
 
         <h3 style="font-size: 1rem; margin-bottom: 8px;">Employee Monthly Working Summary</h3>
+        <p class="muted" style="margin-bottom: 8px;">
+          Expected In Time: 10:00 AM | Lunch min window: 1 hr | &ge; 8 hrs = 1 day, 4 to &lt; 8 hrs = 0.5 half-day.
+        </p>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Employee Name</th>
-                <th>Allocated Working Days</th>
+                <th>Allocated Days</th>
+                <th>Full Days</th>
+                <th>Half Days</th>
                 <th>Total Working Days</th>
                 <th>Leave</th>
+                <th>Late Count</th>
+                <th>Total Late (min)</th>
+                <th>Extra / Less (min)</th>
               </tr>
             </thead>
             <tbody id="monthly-summary-tbody">
               <tr>
-                <td colspan="4" class="muted">No attendance records for this month yet.</td>
+                <td colspan="9" class="muted">No attendance records for this month yet.</td>
               </tr>
             </tbody>
           </table>
@@ -740,7 +748,7 @@
         if (!data.employees || data.employees.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 4;
+          td.colSpan = 9;
           td.className = 'muted';
           td.textContent = 'No attendance records for this month yet.';
           tr.appendChild(td);
@@ -748,11 +756,20 @@
         } else {
           for (const emp of data.employees) {
             const tr = document.createElement('tr');
+            const extraLessLabel =
+              emp.totalExtraLessMinutes > 0
+                ? '+' + emp.totalExtraLessMinutes
+                : String(emp.totalExtraLessMinutes);
             for (const val of [
               emp.employeeName,
               emp.allocatedWorkingDays,
+              emp.fullDays,
+              emp.halfDays,
               emp.totalWorkingDays,
-              emp.leaveDays
+              emp.leaveDays,
+              emp.lateCount,
+              emp.totalLateMinutes,
+              extraLessLabel
             ]) {
               const td = document.createElement('td');
               td.textContent = String(val);

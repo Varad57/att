@@ -734,34 +734,48 @@ describe('QR and attendance API (Supabase-backed)', () => {
     });
     assert.equal(natRes.status, 201);
 
-    // Record 2 punches on 2026-12-24 for the same employee directly via store (counts as 1 working day)
+    // Record all 4 punches on 2026-12-24 for Priya Nair:
+    // 10:00 IST (04:30Z), 13:00 IST (07:30Z), 14:00 IST (08:30Z), 19:00 IST (13:30Z) -> 8 hrs = 1 full day, 0 late, 0 extra
+    // and Rohan Verma: 10:30 IST (05:00Z) to 15:00 IST (09:30Z) -> 4.5 hrs = 0.5 half day, 30m late, -210 extra/less
     const active = await ctx.sessionStore.ensureActiveSession({
       lat: 28.6139,
       lng: 77.209,
       radius: 100
     });
-    await ctx.attendanceStore.appendAttendanceIfAllowed({
-      name: 'Priya Nair',
-      punchType: 'in-time',
-      lat: 28.6139,
-      lng: 77.209,
-      distanceMeters: 10,
-      accuracy: 10,
-      deviceId: 'dev-m1',
-      sessionId: active.id,
-      timestamp: Date.parse('2026-12-24T04:30:00.000Z')
-    });
-    await ctx.attendanceStore.appendAttendanceIfAllowed({
-      name: 'Priya Nair',
-      punchType: 'out-time',
-      lat: 28.6139,
-      lng: 77.209,
-      distanceMeters: 10,
-      accuracy: 10,
-      deviceId: 'dev-m1',
-      sessionId: active.id,
-      timestamp: Date.parse('2026-12-24T13:00:00.000Z')
-    });
+    for (const [isoUtc, punchType] of [
+      ['2026-12-24T04:30:00.000Z', 'in-time'],
+      ['2026-12-24T07:30:00.000Z', 'lunch-out-time'],
+      ['2026-12-24T08:30:00.000Z', 'lunch-in-time'],
+      ['2026-12-24T13:30:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Priya Nair',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'dev-m1',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
+    for (const [isoUtc, punchType] of [
+      ['2026-12-24T05:00:00.000Z', 'in-time'],
+      ['2026-12-24T09:30:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Rohan Verma',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'dev-m2',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
 
     const holGet = await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
       headers: { cookie }
@@ -771,9 +785,21 @@ describe('QR and attendance API (Supabase-backed)', () => {
     assert.equal(holData.daysInMonth, 31);
     assert.equal(holData.holidayCount, 5);
     assert.equal(holData.allocatedWorkingDays, 26);
-    assert.equal(holData.employees.length, 1);
+    assert.equal(holData.employees.length, 2);
+    assert.equal(holData.employees[0].employeeName, 'Priya Nair');
+    assert.equal(holData.employees[0].fullDays, 1);
+    assert.equal(holData.employees[0].halfDays, 0);
     assert.equal(holData.employees[0].totalWorkingDays, 1);
+    assert.equal(holData.employees[0].lateCount, 0);
     assert.equal(holData.employees[0].leaveDays, 25);
+    assert.equal(holData.employees[1].employeeName, 'Rohan Verma');
+    assert.equal(holData.employees[1].fullDays, 0);
+    assert.equal(holData.employees[1].halfDays, 1);
+    assert.equal(holData.employees[1].totalWorkingDays, 0.5);
+    assert.equal(holData.employees[1].lateCount, 1);
+    assert.equal(holData.employees[1].totalLateMinutes, 30);
+    assert.equal(holData.employees[1].totalExtraLessMinutes, -210);
+    assert.equal(holData.employees[1].leaveDays, 25.5);
 
     // Export monthly Excel
     const expRes = await fetch(`${baseUrl}/api/admin/export?month=2026-12`, {
@@ -788,11 +814,17 @@ describe('QR and attendance API (Supabase-backed)', () => {
     await wb.xlsx.load(Buffer.from(await expRes.arrayBuffer()));
     const summaryWs = wb.getWorksheet('Monthly Summary');
     assert.ok(summaryWs);
-    assert.equal(summaryWs.rowCount, 2);
+    assert.equal(summaryWs.rowCount, 3);
     assert.equal(summaryWs.getRow(2).getCell(1).value, 'Priya Nair');
-    assert.equal(summaryWs.getRow(2).getCell(5).value, 26);
-    assert.equal(summaryWs.getRow(2).getCell(6).value, 1);
-    assert.equal(summaryWs.getRow(2).getCell(7).value, 25);
+    assert.equal(summaryWs.getRow(2).getCell(8).value, 1);
+    assert.equal(summaryWs.getRow(2).getCell(10).value, 25);
+    assert.equal(summaryWs.getRow(3).getCell(1).value, 'Rohan Verma');
+    assert.equal(summaryWs.getRow(3).getCell(8).value, 0.5);
+    assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
+    assert.equal(summaryWs.getRow(3).getCell(12).value, 30);
+    assert.equal(summaryWs.getRow(3).getCell(13).value, -210);
+    assert.ok(wb.getWorksheet('Daily Log'));
+    assert.equal(wb.getWorksheet('Daily Log').rowCount, 3);
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
 
     // Remove a holiday and verify allocated working days increases

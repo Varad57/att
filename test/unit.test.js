@@ -371,9 +371,12 @@ describe('monthly holidays and employee working summary', () => {
     ];
 
     const rows = [
+      // Varad Upadhye:
+      // 2026-12-01: in 10:15 (15m late), lunch-out 13:00, lunch-in 13:30 (early -> effective 14:00!), out 19:15
+      // worked = (13:00 - 10:15 = 165m) + (19:15 - 14:00 = 315m) = 480m (8.0h) -> Full Day (1), extra/less = 0
       {
         date: '2026-12-01',
-        time: '09:30:00',
+        time: '10:15:00',
         punchType: 'in-time',
         name: 'Varad Upadhye',
         latitude: 15.36,
@@ -385,7 +388,31 @@ describe('monthly holidays and employee working summary', () => {
       },
       {
         date: '2026-12-01',
-        time: '18:30:00',
+        time: '13:00:00',
+        punchType: 'lunch-out-time',
+        name: 'Varad Upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '13:30:00',
+        punchType: 'lunch-in-time',
+        name: 'varad upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '19:15:00',
         punchType: 'out-time',
         name: 'varad  upadhye',
         latitude: 15.36,
@@ -395,9 +422,10 @@ describe('monthly holidays and employee working summary', () => {
         deviceId: 'd1',
         sessionId: 's1'
       },
+      // 2026-12-02: in 09:50 (0m late), out 14:20 (no lunch) -> 270m (4.5h, between 4-5h) -> Half Day (0.5), extra/less = -210
       {
         date: '2026-12-02',
-        time: '09:35:00',
+        time: '09:50:00',
         punchType: 'in-time',
         name: 'Varad Upadhye',
         latitude: 15.36,
@@ -408,9 +436,59 @@ describe('monthly holidays and employee working summary', () => {
         sessionId: 's1'
       },
       {
+        date: '2026-12-02',
+        time: '14:20:00',
+        punchType: 'out-time',
+        name: 'Varad Upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      // Ajay: 2026-12-01 in 10:00, lunch-out 13:00, lunch-in 14:15 (75m lunch -> uses 14:15), out 19:30
+      // worked = (13:00-10:00 = 180) + (19:30-14:15 = 315) = 495m (8.25h) -> Full Day (1), extra/less = +15
+      {
         date: '2026-12-01',
-        time: '09:40:00',
+        time: '10:00:00',
         punchType: 'in-time',
+        name: 'Ajay',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 12,
+        accuracy: 15,
+        deviceId: 'd2',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '13:00:00',
+        punchType: 'lunch-out-time',
+        name: 'Ajay',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 12,
+        accuracy: 15,
+        deviceId: 'd2',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '14:15:00',
+        punchType: 'lunch-in-time',
+        name: 'Ajay',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 12,
+        accuracy: 15,
+        deviceId: 'd2',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '19:30:00',
+        punchType: 'out-time',
         name: 'Ajay',
         latitude: 15.36,
         longitude: 75.13,
@@ -425,12 +503,24 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(report.holidaysCount, 5);
     assert.equal(report.allocatedWorkingDays, 26);
     assert.equal(report.employees.length, 2);
+
     assert.equal(report.employees[0].employeeName, 'Ajay');
+    assert.equal(report.employees[0].fullDays, 1);
+    assert.equal(report.employees[0].halfDays, 0);
     assert.equal(report.employees[0].totalWorkingDays, 1);
     assert.equal(report.employees[0].leaveDays, 25);
+    assert.equal(report.employees[0].lateCount, 0);
+    assert.equal(report.employees[0].totalLateMinutes, 0);
+    assert.equal(report.employees[0].totalExtraLessMinutes, 15);
+
     assert.equal(report.employees[1].employeeName, 'Varad Upadhye');
-    assert.equal(report.employees[1].totalWorkingDays, 2);
-    assert.equal(report.employees[1].leaveDays, 24);
+    assert.equal(report.employees[1].fullDays, 1);
+    assert.equal(report.employees[1].halfDays, 1);
+    assert.equal(report.employees[1].totalWorkingDays, 1.5);
+    assert.equal(report.employees[1].leaveDays, 24.5);
+    assert.equal(report.employees[1].lateCount, 1);
+    assert.equal(report.employees[1].totalLateMinutes, 15);
+    assert.equal(report.employees[1].totalExtraLessMinutes, -210);
 
     const buf = await exportMonthlyWorkbookToBuffer({
       monthStr: '2026-12',
@@ -444,10 +534,39 @@ describe('monthly holidays and employee working summary', () => {
     assert.ok(summaryWs);
     assert.equal(summaryWs.rowCount, 3);
     assert.equal(summaryWs.getRow(2).getCell(1).value, 'Ajay');
-    assert.equal(summaryWs.getRow(2).getCell(5).value, 26);
-    assert.equal(summaryWs.getRow(2).getCell(6).value, 1);
-    assert.equal(summaryWs.getRow(2).getCell(7).value, 25);
+    assert.equal(summaryWs.getRow(2).getCell(8).value, 1);
+    assert.equal(summaryWs.getRow(2).getCell(13).value, 15);
+    assert.equal(summaryWs.getRow(3).getCell(1).value, 'Varad Upadhye');
+    assert.equal(summaryWs.getRow(3).getCell(8).value, 1.5);
+    assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
+    assert.equal(summaryWs.getRow(3).getCell(12).value, 15);
+
+    const dailyWs = wb.getWorksheet('Daily Log');
+    assert.ok(dailyWs);
+    assert.equal(dailyWs.rowCount, 4); // header + 3 daily rows
+    // Row 2: 2026-12-01 Ajay
+    assert.equal(dailyWs.getRow(2).getCell(2).value, 'Ajay');
+    assert.equal(dailyWs.getRow(2).getCell(3).value, '10:00:00');
+    assert.equal(dailyWs.getRow(2).getCell(4).value, '13:00:00');
+    assert.equal(dailyWs.getRow(2).getCell(5).value, '14:15:00');
+    assert.equal(dailyWs.getRow(2).getCell(6).value, '19:30:00');
+    assert.equal(dailyWs.getRow(2).getCell(7).value, 0); // late
+    assert.equal(dailyWs.getRow(2).getCell(8).value, 8.25); // worked hrs
+    assert.equal(dailyWs.getRow(2).getCell(9).value, 15); // extra/less min
+    assert.equal(dailyWs.getRow(2).getCell(10).value, 'Full Day');
+    assert.equal(dailyWs.getRow(2).getCell(11).value, 1);
+
+    // Row 3: 2026-12-01 Varad Upadhye (came back early from lunch 13:30 -> counted 14:00)
+    assert.equal(dailyWs.getRow(3).getCell(7).value, 15); // late min
+    assert.equal(dailyWs.getRow(3).getCell(8).value, 8); // worked hrs
+    assert.equal(dailyWs.getRow(3).getCell(9).value, 0); // extra/less min
+
+    // Row 4: 2026-12-02 Varad Upadhye (4.5h half day)
+    assert.equal(dailyWs.getRow(4).getCell(8).value, 4.5);
+    assert.equal(dailyWs.getRow(4).getCell(10).value, 'Half Day');
+    assert.equal(dailyWs.getRow(4).getCell(11).value, 0.5);
+
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
-    assert.equal(wb.getWorksheet('Attendance').rowCount, 5);
+    assert.equal(wb.getWorksheet('Attendance').rowCount, 11);
   });
 });

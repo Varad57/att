@@ -4,7 +4,13 @@ const ExcelJS = require('exceljs');
 
 const SHEET_NAME = 'Attendance';
 const MONTHLY_SUMMARY_SHEET = 'Monthly Summary';
+const DAILY_LOG_SHEET = 'Daily Log';
 const HOLIDAYS_SHEET = 'Holidays';
+
+const EXPECTED_IN_MINUTES = 10 * 60; // 10:00 AM constant
+const LUNCH_MIN_WINDOW_MINUTES = 60; // Minimum 1-hour lunch break window
+const FULL_DAY_MINUTES = 8 * 60; // >= 8 hours -> 1 full day
+const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to < 8 hours -> 0.5 half day
 
 const TYPE_SHEETS = [
   { type: 'in-time', name: 'In Time' },
@@ -26,14 +32,34 @@ const COLUMNS = [
   { header: 'Session ID', key: 'sessionId', width: 28 }
 ];
 
+const DAILY_LOG_COLUMNS = [
+  { header: 'Date', key: 'date', width: 14 },
+  { header: 'Employee Name', key: 'employeeName', width: 26 },
+  { header: 'In Time', key: 'inTime', width: 12 },
+  { header: 'Lunch Out Time', key: 'lunchOutTime', width: 15 },
+  { header: 'Lunch In Time', key: 'lunchInTime', width: 15 },
+  { header: 'Out Time', key: 'outTime', width: 12 },
+  { header: 'Late (min)', key: 'lateMinutes', width: 12 },
+  { header: 'Worked Hours', key: 'workedHours', width: 14 },
+  { header: 'Extra / Less (min)', key: 'extraLessMinutes', width: 18 },
+  { header: 'Day Status', key: 'dayStatus', width: 14 },
+  { header: 'Day Credit', key: 'dayCredit', width: 12 }
+];
+
 const SUMMARY_COLUMNS = [
   { header: 'Employee Name', key: 'employeeName', width: 26 },
   { header: 'Month', key: 'month', width: 12 },
   { header: 'Total Days in Month', key: 'daysInMonth', width: 20 },
   { header: 'Holidays', key: 'holidaysCount', width: 12 },
   { header: 'Allocated Working Days', key: 'allocatedWorkingDays', width: 24 },
+  { header: 'Full Days', key: 'fullDays', width: 12 },
+  { header: 'Half Days', key: 'halfDays', width: 12 },
   { header: 'Total Working Days', key: 'totalWorkingDays', width: 20 },
-  { header: 'Leave', key: 'leaveDays', width: 12 }
+  { header: 'Incomplete Days', key: 'incompleteDays', width: 18 },
+  { header: 'Leave', key: 'leaveDays', width: 12 },
+  { header: 'Late Count', key: 'lateCount', width: 13 },
+  { header: 'Total Late (min)', key: 'totalLateMinutes', width: 16 },
+  { header: 'Extra / Less (min)', key: 'totalExtraLessMinutes', width: 18 }
 ];
 
 const HOLIDAY_COLUMNS = [
@@ -58,6 +84,21 @@ function normalizeEmployeeKey(name) {
     .trim()
     .replace(/\s+/g, ' ')
     .toLowerCase();
+}
+
+/**
+ * Parse HH:MM or HH:MM:SS into integer minutes since midnight. Returns null if invalid.
+ */
+function parseTimeToMinutes(timeStr) {
+  if (typeof timeStr !== 'string') return null;
+  const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+  return hours * 60 + minutes;
 }
 
 /**
@@ -128,43 +169,164 @@ function addAttendanceWorksheet(workbook, sheetName, rows) {
 }
 
 /**
- * Compute per-employee monthly working days, allocated working days, and leave count.
+ * Compute per-(date, employee) daily times, late minutes (vs 10:00 AM), worked minutes
+ * with the 1-hour minimum lunch window, extra/less minutes (vs 8 hours), and day credit.
+ */
+function buildDailyAttendanceRecords(rows) {
+  const grouped = new Map();
+
+  for (const row of rows || []) {
+    const key = normalizeEmployeeKey(row.name);
+    if (!key || !row.date) continue;
+    const mapKey = `${row.date}::${key}`;
+    let record = grouped.get(mapKey);
+    if (!record) {
+      record = {
+        date: row.date,
+        employeeKey: key,
+        employeeName: sanitizeForExcel(String(row.name).replace(/^'/, '').trim()),
+        punches: {}
+      };
+      grouped.set(mapKey, record);
+    }
+    const punchType = String(row.punchType || 'in-time');
+    if (!record.punches[punchType]) {
+      record.punches[punchType] = row.time;
+    }
+  }
+
+  const records = [];
+  for (const rec of grouped.values()) {
+    const inTime = rec.punches['in-time'] || '';
+    const lunchOutTime = rec.punches['lunch-out-time'] || '';
+    const lunchInTime = rec.punches['lunch-in-time'] || '';
+    const outTime = rec.punches['out-time'] || '';
+
+    const inMin = parseTimeToMinutes(inTime);
+    const lunchOutMin = parseTimeToMinutes(lunchOutTime);
+    const lunchInMin = parseTimeToMinutes(lunchInTime);
+    const outMin = parseTimeToMinutes(outTime);
+
+    const lateMinutes = inMin !== null ? Math.max(0, inMin - EXPECTED_IN_MINUTES) : 0;
+
+    let workedMinutes = null;
+    if (inMin !== null && lunchOutMin !== null && lunchInMin !== null && outMin !== null) {
+      const morningMin = Math.max(0, lunchOutMin - inMin);
+      const effectiveLunchInMin = Math.max(lunchInMin, lunchOutMin + LUNCH_MIN_WINDOW_MINUTES);
+      const afternoonMin = Math.max(0, outMin - effectiveLunchInMin);
+      workedMinutes = morningMin + afternoonMin;
+    } else if (inMin !== null && outMin !== null) {
+      workedMinutes = Math.max(0, outMin - inMin);
+    } else if (inMin !== null && lunchOutMin !== null) {
+      workedMinutes = Math.max(0, lunchOutMin - inMin);
+    } else if (lunchInMin !== null && outMin !== null) {
+      workedMinutes = Math.max(0, outMin - lunchInMin);
+    }
+
+    let dayCredit = 0;
+    let dayStatus = 'Incomplete';
+    if (workedMinutes !== null) {
+      if (workedMinutes >= FULL_DAY_MINUTES) {
+        dayCredit = 1;
+        dayStatus = 'Full Day';
+      } else if (workedMinutes >= HALF_DAY_MIN_MINUTES) {
+        dayCredit = 0.5;
+        dayStatus = 'Half Day';
+      }
+    }
+
+    const workedHours = workedMinutes !== null ? Number((workedMinutes / 60).toFixed(2)) : 0;
+    const extraLessMinutes = workedMinutes !== null ? workedMinutes - FULL_DAY_MINUTES : 0;
+
+    records.push({
+      date: rec.date,
+      employeeKey: rec.employeeKey,
+      employeeName: rec.employeeName,
+      inTime,
+      lunchOutTime,
+      lunchInTime,
+      outTime,
+      lateMinutes,
+      workedMinutes: workedMinutes || 0,
+      workedHours,
+      extraLessMinutes,
+      hasCompletedPair: workedMinutes !== null,
+      dayStatus,
+      dayCredit
+    });
+  }
+
+  records.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    return a.employeeName.localeCompare(b.employeeName, undefined, { sensitivity: 'base' });
+  });
+
+  return records;
+}
+
+/**
+ * Compute per-employee monthly summary using daily worked hours, late counts, and extra/less minutes.
  */
 function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays }) {
   const holidayDates = new Set((holidays || []).map((h) => h.date));
   const holidaysCount = holidayDates.size;
   const allocatedWorkingDays = Math.max(0, daysInMonth - holidaysCount);
 
+  const dailyRecords = buildDailyAttendanceRecords(rows);
   const byEmployee = new Map();
-  for (const row of rows || []) {
-    const key = normalizeEmployeeKey(row.name);
-    if (!key) continue;
-    let entry = byEmployee.get(key);
-    if (!entry) {
-      entry = {
-        employeeName: sanitizeForExcel(String(row.name).replace(/^'/, '').trim()),
-        dates: new Set()
+
+  for (const rec of dailyRecords) {
+    let emp = byEmployee.get(rec.employeeKey);
+    if (!emp) {
+      emp = {
+        employeeName: rec.employeeName,
+        fullDays: 0,
+        halfDays: 0,
+        incompleteDays: 0,
+        lateCount: 0,
+        totalLateMinutes: 0,
+        totalExtraLessMinutes: 0
       };
-      byEmployee.set(key, entry);
+      byEmployee.set(rec.employeeKey, emp);
     }
-    if (row.date) {
-      entry.dates.add(row.date);
+
+    if (rec.dayCredit === 1) {
+      emp.fullDays += 1;
+    } else if (rec.dayCredit === 0.5) {
+      emp.halfDays += 1;
+    } else {
+      emp.incompleteDays += 1;
+    }
+
+    if (rec.lateMinutes > 0) {
+      emp.lateCount += 1;
+      emp.totalLateMinutes += rec.lateMinutes;
+    }
+
+    if (rec.hasCompletedPair) {
+      emp.totalExtraLessMinutes += rec.extraLessMinutes;
     }
   }
 
-  const summary = Array.from(byEmployee.values())
+  const employees = Array.from(byEmployee.values())
     .sort((a, b) => a.employeeName.localeCompare(b.employeeName, undefined, { sensitivity: 'base' }))
-    .map((entry) => {
-      const totalWorkingDays = entry.dates.size;
+    .map((emp) => {
+      const totalWorkingDays = emp.fullDays + emp.halfDays * 0.5;
       const leaveDays = Math.max(0, allocatedWorkingDays - totalWorkingDays);
       return {
-        employeeName: entry.employeeName,
+        employeeName: emp.employeeName,
         month: monthStr,
         daysInMonth,
         holidaysCount,
         allocatedWorkingDays,
+        fullDays: emp.fullDays,
+        halfDays: emp.halfDays,
         totalWorkingDays,
-        leaveDays
+        incompleteDays: emp.incompleteDays,
+        leaveDays,
+        lateCount: emp.lateCount,
+        totalLateMinutes: emp.totalLateMinutes,
+        totalExtraLessMinutes: emp.totalExtraLessMinutes
       };
     });
 
@@ -173,8 +335,30 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays }) {
     daysInMonth,
     holidaysCount,
     allocatedWorkingDays,
-    employees: summary
+    dailyRecords,
+    employees
   };
+}
+
+function addDailyLogWorksheet(workbook, dailyRecords) {
+  const sheet = workbook.addWorksheet(DAILY_LOG_SHEET);
+  configureWorksheet(sheet, DAILY_LOG_COLUMNS, 'K');
+  for (const rec of dailyRecords) {
+    sheet.addRow({
+      date: rec.date,
+      employeeName: rec.employeeName,
+      inTime: rec.inTime,
+      lunchOutTime: rec.lunchOutTime,
+      lunchInTime: rec.lunchInTime,
+      outTime: rec.outTime,
+      lateMinutes: rec.lateMinutes,
+      workedHours: rec.workedHours,
+      extraLessMinutes: rec.extraLessMinutes,
+      dayStatus: rec.dayStatus,
+      dayCredit: rec.dayCredit
+    });
+  }
+  return sheet;
 }
 
 function buildWorkbookFromRows(rows, options = {}) {
@@ -182,6 +366,7 @@ function buildWorkbookFromRows(rows, options = {}) {
   addAttendanceWorksheet(workbook, SHEET_NAME, rows);
 
   if (!options.punchType) {
+    addDailyLogWorksheet(workbook, buildDailyAttendanceRecords(rows));
     for (const def of TYPE_SHEETS) {
       const subset = rows.filter((r) => r.punchType === def.type);
       addAttendanceWorksheet(workbook, def.name, subset);
@@ -196,10 +381,12 @@ function buildMonthlyWorkbook({ monthStr, daysInMonth, rows, holidays, punchType
   const report = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays });
 
   const summarySheet = workbook.addWorksheet(MONTHLY_SUMMARY_SHEET);
-  configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'G');
+  configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'M');
   for (const item of report.employees) {
     summarySheet.addRow(item);
   }
+
+  addDailyLogWorksheet(workbook, report.dailyRecords);
 
   const holidaysSheet = workbook.addWorksheet(HOLIDAYS_SHEET);
   configureWorksheet(holidaysSheet, HOLIDAY_COLUMNS, 'B');
@@ -237,14 +424,22 @@ async function exportMonthlyWorkbookToBuffer(params) {
 module.exports = {
   SHEET_NAME,
   MONTHLY_SUMMARY_SHEET,
+  DAILY_LOG_SHEET,
   HOLIDAYS_SHEET,
+  EXPECTED_IN_MINUTES,
+  LUNCH_MIN_WINDOW_MINUTES,
+  FULL_DAY_MINUTES,
+  HALF_DAY_MIN_MINUTES,
   TYPE_SHEETS,
   COLUMNS,
+  DAILY_LOG_COLUMNS,
   SUMMARY_COLUMNS,
   HOLIDAY_COLUMNS,
   sanitizeForExcel,
+  parseTimeToMinutes,
   formatInTimezone,
   getTodayDateString,
+  buildDailyAttendanceRecords,
   computeMonthlySummary,
   buildWorkbookFromRows,
   buildMonthlyWorkbook,
