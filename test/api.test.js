@@ -8,6 +8,7 @@ const ExcelJS = require('exceljs');
 const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
+const { createHolidayStore } = require('../src/holidays');
 const { createApp } = require('../src/routes');
 const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
@@ -31,14 +32,16 @@ function createTestContext(overrides = {}) {
   const { supabase } = createMockSupabase(config);
   const sessionStore = createSessionStore(supabase);
   const attendanceStore = createAttendanceStore(supabase, config.timezone);
+  const holidayStore = createHolidayStore(supabase);
 
   return {
     config,
     sessionStore,
     attendanceStore,
+    holidayStore,
     async start(appOptions = {}) {
-      await Promise.all([sessionStore.init(), attendanceStore.init()]);
-      const app = createApp(config, { sessionStore, attendanceStore }, appOptions);
+      await Promise.all([sessionStore.init(), attendanceStore.init(), holidayStore.init()]);
+      const app = createApp(config, { sessionStore, attendanceStore, holidayStore }, appOptions);
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -709,6 +712,100 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(safariLunchRes.status, 201);
+  });
+
+  it('handles monthly holidays, Sunday marking, and monthly summary Excel export', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+
+    // Mark all Sundays in 2026-12 (4 Sundays)
+    const sunRes = await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-12' })
+    });
+    assert.equal(sunRes.status, 200);
+    assert.equal((await sunRes.json()).markedCount, 4);
+
+    // Add a National Holiday
+    const natRes = await fetch(`${baseUrl}/api/admin/holidays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ date: '2026-12-25', label: 'Christmas' })
+    });
+    assert.equal(natRes.status, 201);
+
+    // Record 2 punches on 2026-12-24 for the same employee directly via store (counts as 1 working day)
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    await ctx.attendanceStore.appendAttendanceIfAllowed({
+      name: 'Priya Nair',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 10,
+      deviceId: 'dev-m1',
+      sessionId: active.id,
+      timestamp: Date.parse('2026-12-24T04:30:00.000Z')
+    });
+    await ctx.attendanceStore.appendAttendanceIfAllowed({
+      name: 'Priya Nair',
+      punchType: 'out-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 10,
+      deviceId: 'dev-m1',
+      sessionId: active.id,
+      timestamp: Date.parse('2026-12-24T13:00:00.000Z')
+    });
+
+    const holGet = await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(holGet.status, 200);
+    const holData = await holGet.json();
+    assert.equal(holData.daysInMonth, 31);
+    assert.equal(holData.holidayCount, 5);
+    assert.equal(holData.allocatedWorkingDays, 26);
+    assert.equal(holData.employees.length, 1);
+    assert.equal(holData.employees[0].totalWorkingDays, 1);
+    assert.equal(holData.employees[0].leaveDays, 25);
+
+    // Export monthly Excel
+    const expRes = await fetch(`${baseUrl}/api/admin/export?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(expRes.status, 200);
+    assert.equal(
+      expRes.headers.get('content-disposition'),
+      'attachment; filename="attendance-2026-12.xlsx"'
+    );
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await expRes.arrayBuffer()));
+    const summaryWs = wb.getWorksheet('Monthly Summary');
+    assert.ok(summaryWs);
+    assert.equal(summaryWs.rowCount, 2);
+    assert.equal(summaryWs.getRow(2).getCell(1).value, 'Priya Nair');
+    assert.equal(summaryWs.getRow(2).getCell(5).value, 26);
+    assert.equal(summaryWs.getRow(2).getCell(6).value, 1);
+    assert.equal(summaryWs.getRow(2).getCell(7).value, 25);
+    assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
+
+    // Remove a holiday and verify allocated working days increases
+    const delRes = await fetch(`${baseUrl}/api/admin/holidays/2026-12-25`, {
+      method: 'DELETE',
+      headers: { cookie }
+    });
+    assert.equal(delRes.status, 200);
+    const afterDel = await (await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
+      headers: { cookie }
+    })).json();
+    assert.equal(afterDel.holidayCount, 4);
+    assert.equal(afterDel.allocatedWorkingDays, 27);
   });
 
   it('enforces rate limiting on login attempts even behind a proxy', async () => {

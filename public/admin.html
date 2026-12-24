@@ -74,9 +74,81 @@
         </div>
       </section>
 
+      <!-- Holidays & Monthly Summary Card -->
+      <section class="card">
+        <div class="header-bar">
+          <h2 style="margin: 0;">Monthly Holidays &amp; Summary</h2>
+          <span id="month-stats-badge" class="badge">Loading...</span>
+        </div>
+
+        <div class="actions-row" style="margin-bottom: 12px;">
+          <div class="field" style="margin-bottom: 0; min-width: 160px;">
+            <input id="holiday-month" type="month" aria-label="Select month">
+          </div>
+          <div class="field" style="margin-bottom: 0; flex: 1; min-width: 180px;">
+            <input id="holiday-label" type="text" placeholder="Optional label before clicking date (e.g. Diwali)" maxlength="60">
+          </div>
+          <button id="mark-sundays-btn" type="button" class="btn btn-secondary">Mark all Sundays</button>
+          <button id="export-monthly-btn" type="button" class="btn btn-primary">Export Monthly Excel</button>
+        </div>
+
+        <p class="muted" style="margin-bottom: 10px;">
+          Click any date on the calendar below to mark or unmark it as a holiday.
+        </p>
+
+        <div style="margin-bottom: 16px;">
+          <div class="calendar-weekdays">
+            <span>Sun</span>
+            <span>Mon</span>
+            <span>Tue</span>
+            <span>Wed</span>
+            <span>Thu</span>
+            <span>Fri</span>
+            <span>Sat</span>
+          </div>
+          <div id="holiday-calendar" class="calendar-grid"></div>
+        </div>
+
+        <div class="table-wrap" style="margin-bottom: 16px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Holiday / Reason</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="holidays-tbody">
+              <tr>
+                <td colspan="3" class="muted">No holidays marked for this month yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="font-size: 1rem; margin-bottom: 8px;">Employee Monthly Working Summary</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Employee Name</th>
+                <th>Allocated Working Days</th>
+                <th>Total Working Days</th>
+                <th>Leave</th>
+              </tr>
+            </thead>
+            <tbody id="monthly-summary-tbody">
+              <tr>
+                <td colspan="4" class="muted">No attendance records for this month yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- Export Card -->
       <section class="card">
-        <h2>Export Excel</h2>
+        <h2>Export Daily / Filtered Excel</h2>
         <div class="actions-row">
           <div class="field" style="margin-bottom: 0; min-width: 170px;">
             <input id="export-date" type="date" aria-label="Export date">
@@ -173,6 +245,15 @@
       const tableTypeFilter = document.getElementById('table-type-filter');
       const checkinCountEl = document.getElementById('checkin-count');
       const tbodyEl = document.getElementById('attendance-tbody');
+
+      const holidayMonthInput = document.getElementById('holiday-month');
+      const monthStatsBadge = document.getElementById('month-stats-badge');
+      const markSundaysBtn = document.getElementById('mark-sundays-btn');
+      const exportMonthlyBtn = document.getElementById('export-monthly-btn');
+      const holidayLabelInput = document.getElementById('holiday-label');
+      const holidayCalendarEl = document.getElementById('holiday-calendar');
+      const holidaysTbody = document.getElementById('holidays-tbody');
+      const monthlySummaryTbody = document.getElementById('monthly-summary-tbody');
 
       const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
       let todayDate = '';
@@ -367,11 +448,14 @@
         if (!exportDateInput.value) {
           exportDateInput.value = todayDate;
         }
+        if (!holidayMonthInput.value && todayDate) {
+          holidayMonthInput.value = todayDate.slice(0, 7);
+        }
 
         loginView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
 
-        await Promise.all([refreshQr(), refreshAttendance()]);
+        await Promise.all([refreshQr(), refreshAttendance(), refreshMonthlyReport()]);
         startPolling();
         return true;
       }
@@ -515,6 +599,245 @@
 
       tableTypeFilter.addEventListener('change', () => {
         refreshAttendance();
+      });
+
+      function renderCalendar(monthStr, daysInMonth, holidays) {
+        holidayCalendarEl.textContent = '';
+        if (!monthStr || !daysInMonth) return;
+
+        const parts = monthStr.split('-');
+        const year = Number(parts[0]);
+        const month = Number(parts[1]);
+        const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+
+        const holidayMap = new Map();
+        for (const h of holidays || []) {
+          holidayMap.set(h.date, h.label);
+        }
+
+        for (let i = 0; i < firstWeekday; i += 1) {
+          const emptyCell = document.createElement('div');
+          emptyCell.className = 'cal-empty';
+          holidayCalendarEl.appendChild(emptyCell);
+        }
+
+        for (let day = 1; day <= daysInMonth; day += 1) {
+          const dateStr = monthStr + '-' + String(day).padStart(2, '0');
+          const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+          const holidayLabel = holidayMap.get(dateStr);
+          const isHoliday = Boolean(holidayLabel);
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className =
+            'cal-day' +
+            (weekday === 0 ? ' is-sunday' : '') +
+            (isHoliday ? ' is-holiday' : '');
+          btn.title = isHoliday
+            ? dateStr + ' (' + holidayLabel + ') — click to remove'
+            : dateStr + ' — click to mark as holiday';
+
+          const numEl = document.createElement('span');
+          numEl.className = 'cal-num';
+          numEl.textContent = String(day);
+          btn.appendChild(numEl);
+
+          if (isHoliday) {
+            const tagEl = document.createElement('span');
+            tagEl.className = 'cal-tag';
+            tagEl.textContent = holidayLabel;
+            btn.appendChild(tagEl);
+          } else if (weekday === 0) {
+            const tagEl = document.createElement('span');
+            tagEl.className = 'cal-tag';
+            tagEl.textContent = 'Sun';
+            btn.appendChild(tagEl);
+          }
+
+          btn.addEventListener('click', () => {
+            toggleCalendarHoliday(btn, dateStr, weekday === 0, isHoliday);
+          });
+
+          holidayCalendarEl.appendChild(btn);
+        }
+      }
+
+      async function toggleCalendarHoliday(btn, dateStr, isSunday, isAlreadyHoliday) {
+        showDashError('');
+        showDashSuccess('');
+        btn.disabled = true;
+        try {
+          if (isAlreadyHoliday) {
+            await removeHoliday(dateStr);
+            showDashSuccess('Removed holiday on ' + dateStr + '.');
+            return;
+          }
+          const customLabel = holidayLabelInput.value.trim();
+          const label = customLabel || (isSunday ? 'Sunday' : 'National Holiday');
+          const res = await fetch('/api/admin/holidays', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ date: dateStr, label })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not mark holiday');
+            return;
+          }
+          if (customLabel) {
+            holidayLabelInput.value = '';
+          }
+          showDashSuccess('Marked ' + dateStr + ' as holiday (' + label + ').');
+          await refreshMonthlyReport();
+        } catch (_err) {
+          showDashError('Network error while updating holiday');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      function renderMonthlyReport(data) {
+        monthStatsBadge.textContent =
+          'Days: ' + data.daysInMonth +
+          ' | Holidays: ' + data.holidayCount +
+          ' | Allocated: ' + data.allocatedWorkingDays;
+
+        renderCalendar(data.month, data.daysInMonth, data.holidays);
+
+        holidaysTbody.textContent = '';
+        if (!data.holidays || data.holidays.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 3;
+          td.className = 'muted';
+          td.textContent = 'No holidays marked for this month yet.';
+          tr.appendChild(td);
+          holidaysTbody.appendChild(tr);
+        } else {
+          for (const h of data.holidays) {
+            const tr = document.createElement('tr');
+            const tdDate = document.createElement('td');
+            tdDate.textContent = h.date;
+            const tdLabel = document.createElement('td');
+            tdLabel.textContent = h.label;
+            const tdAction = document.createElement('td');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-secondary';
+            btn.style.minHeight = '34px';
+            btn.style.padding = '4px 10px';
+            btn.textContent = 'Remove';
+            btn.addEventListener('click', () => removeHoliday(h.date));
+            tdAction.appendChild(btn);
+            tr.appendChild(tdDate);
+            tr.appendChild(tdLabel);
+            tr.appendChild(tdAction);
+            holidaysTbody.appendChild(tr);
+          }
+        }
+
+        monthlySummaryTbody.textContent = '';
+        if (!data.employees || data.employees.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 4;
+          td.className = 'muted';
+          td.textContent = 'No attendance records for this month yet.';
+          tr.appendChild(td);
+          monthlySummaryTbody.appendChild(tr);
+        } else {
+          for (const emp of data.employees) {
+            const tr = document.createElement('tr');
+            for (const val of [
+              emp.employeeName,
+              emp.allocatedWorkingDays,
+              emp.totalWorkingDays,
+              emp.leaveDays
+            ]) {
+              const td = document.createElement('td');
+              td.textContent = String(val);
+              tr.appendChild(td);
+            }
+            monthlySummaryTbody.appendChild(tr);
+          }
+        }
+      }
+
+      async function refreshMonthlyReport() {
+        const month = holidayMonthInput.value || (todayDate ? todayDate.slice(0, 7) : '');
+        if (!month) return;
+        try {
+          const res = await fetch('/api/admin/holidays?month=' + encodeURIComponent(month), {
+            cache: 'no-store'
+          });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          renderMonthlyReport(data);
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      async function removeHoliday(dateStr) {
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('/api/admin/holidays/' + encodeURIComponent(dateStr), {
+            method: 'DELETE'
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            showDashError(data.error || 'Could not remove holiday');
+            return;
+          }
+          await refreshMonthlyReport();
+        } catch (_err) {
+          showDashError('Network error while removing holiday');
+        }
+      }
+
+      holidayMonthInput.addEventListener('change', () => {
+        refreshMonthlyReport();
+      });
+
+      markSundaysBtn.addEventListener('click', async () => {
+        const month = holidayMonthInput.value;
+        if (!month) return;
+        showDashError('');
+        showDashSuccess('');
+        markSundaysBtn.disabled = true;
+        try {
+          const res = await fetch('/api/admin/holidays/sundays', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ month })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not mark Sundays');
+            return;
+          }
+          showDashSuccess('Marked ' + data.markedCount + ' Sundays for ' + month + '.');
+          await refreshMonthlyReport();
+        } catch (_err) {
+          showDashError('Network error while marking Sundays');
+        } finally {
+          markSundaysBtn.disabled = false;
+        }
+      });
+
+      exportMonthlyBtn.addEventListener('click', () => {
+        const month = holidayMonthInput.value;
+        if (!month) return;
+        const qs = new URLSearchParams({ month });
+        if (exportTypeSelect.value) {
+          qs.set('type', exportTypeSelect.value);
+        }
+        window.location.href = '/api/admin/export?' + qs.toString();
       });
 
       exportBtn.addEventListener('click', () => {

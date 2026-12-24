@@ -3,8 +3,10 @@
 const {
   sanitizeForExcel,
   formatInTimezone,
-  exportRowsToBuffer
+  exportRowsToBuffer,
+  exportMonthlyWorkbookToBuffer
 } = require('./excel');
+const { getMonthRange } = require('./holidays');
 
 const PUNCH_TYPES = ['in-time', 'out-time', 'lunch-out-time', 'lunch-in-time'];
 
@@ -121,7 +123,7 @@ function createAttendanceStore(supabase, timezone) {
     };
   }
 
-  async function getRows({ date, punchType } = {}) {
+  async function getRows({ date, month, punchType } = {}) {
     let query = supabase
       .from('attendance')
       .select('*')
@@ -129,6 +131,9 @@ function createAttendanceStore(supabase, timezone) {
 
     if (date) {
       query = query.eq('attendance_date', date);
+    } else if (month) {
+      const { startDate, endDate } = getMonthRange(month);
+      query = query.gte('attendance_date', startDate).lte('attendance_date', endDate);
     }
     if (punchType) {
       query = query.eq('punch_type', punchType);
@@ -146,11 +151,24 @@ function createAttendanceStore(supabase, timezone) {
     return exportRowsToBuffer(rows, { punchType });
   }
 
+  async function exportMonthlyBuffer({ month, holidays, punchType } = {}) {
+    const { monthStr, daysInMonth } = getMonthRange(month);
+    const rows = await getRows({ month: monthStr, punchType });
+    return exportMonthlyWorkbookToBuffer({
+      monthStr,
+      daysInMonth,
+      rows,
+      holidays: holidays || [],
+      punchType
+    });
+  }
+
   return {
     init,
     appendAttendanceIfAllowed,
     getRows,
-    exportBuffer
+    exportBuffer,
+    exportMonthlyBuffer
   };
 }
 

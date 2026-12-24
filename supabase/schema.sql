@@ -41,6 +41,13 @@ create index if not exists idx_attendance_date
 create index if not exists idx_attendance_date_device
   on public.attendance (attendance_date, device_id);
 
+create table if not exists public.holidays (
+  holiday_date date primary key,
+  label text not null,
+  created_at timestamptz not null default now()
+);
+
 -- Lock down direct client access; backend uses SUPABASE_SERVICE_ROLE_KEY.
 alter table public.sessions enable row level security;
 alter table public.attendance enable row level security;
+alter table public.holidays enable row level security;

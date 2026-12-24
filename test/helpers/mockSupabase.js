@@ -9,7 +9,8 @@ const { createSupabaseClient } = require('../../src/supabase');
 function createMockSupabase(config) {
   const tables = {
     sessions: [],
-    attendance: []
+    attendance: [],
+    holidays: []
   };
   let nextAttendanceId = 1;
 
@@ -26,6 +27,15 @@ function createMockSupabase(config) {
       } else if (expr.startsWith('gt.')) {
         const minVal = expr.slice(3);
         if (!(String(row[col]) > minVal)) return false;
+      } else if (expr.startsWith('gte.')) {
+        const minVal = expr.slice(4);
+        if (!(String(row[col]) >= minVal)) return false;
+      } else if (expr.startsWith('lte.')) {
+        const maxVal = expr.slice(4);
+        if (!(String(row[col]) <= maxVal)) return false;
+      } else if (expr.startsWith('lt.')) {
+        const maxVal = expr.slice(3);
+        if (!(String(row[col]) < maxVal)) return false;
       }
     }
     return true;
@@ -101,6 +111,18 @@ function createMockSupabase(config) {
           };
           tables.attendance.push(row);
           inserted.push(row);
+        } else if (tableName === 'holidays') {
+          const existingIdx = tables.holidays.findIndex(
+            (r) => r.holiday_date === item.holiday_date
+          );
+          const row = { created_at: new Date().toISOString(), ...item };
+          if (existingIdx >= 0) {
+            tables.holidays[existingIdx] = { ...tables.holidays[existingIdx], ...row };
+            inserted.push(tables.holidays[existingIdx]);
+          } else {
+            tables.holidays.push(row);
+            inserted.push(row);
+          }
         } else {
           const row = { ...item };
           tables[tableName].push(row);
@@ -127,6 +149,20 @@ function createMockSupabase(config) {
         return jsonResponse(updated[0] || null, 200);
       }
       return jsonResponse(updated, 200);
+    }
+
+    if (method === 'DELETE') {
+      const kept = [];
+      const deleted = [];
+      for (const row of tables[tableName]) {
+        if (matchesFilters(row, parsed.searchParams)) {
+          deleted.push(row);
+        } else {
+          kept.push(row);
+        }
+      }
+      tables[tableName] = kept;
+      return jsonResponse(deleted, 200);
     }
 
     return jsonResponse({ message: `Unsupported method ${method}` }, 405);

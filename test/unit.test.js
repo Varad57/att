@@ -19,7 +19,13 @@ const {
   verifyStaticQrToken,
   verifyQrToken
 } = require('../src/token');
-const { sanitizeForExcel, exportRowsToBuffer } = require('../src/excel');
+const {
+  sanitizeForExcel,
+  exportRowsToBuffer,
+  computeMonthlySummary,
+  exportMonthlyWorkbookToBuffer
+} = require('../src/excel');
+const { getMonthRange, getSundaysInMonth } = require('../src/holidays');
 const { normalizeName, createAttendanceStore } = require('../src/attendance');
 const {
   DEVICE_COOKIE_NAME,
@@ -334,5 +340,114 @@ describe('multi-browser and incognito attendance unit checks', () => {
       getDeviceDayCookieTypes(testConfig.appSecret, { [DEVICE_COOKIE_NAME]: token + 'x' }, '2026-12-22'),
       []
     );
+  });
+});
+
+describe('monthly holidays and employee working summary', () => {
+  it('computes month range and all Sundays in a month accurately', () => {
+    const dec = getMonthRange('2026-12');
+    assert.equal(dec.daysInMonth, 31);
+    assert.equal(dec.startDate, '2026-12-01');
+    assert.equal(dec.endDate, '2026-12-31');
+
+    const febLeap = getMonthRange('2024-02');
+    assert.equal(febLeap.daysInMonth, 29);
+
+    assert.deepEqual(getSundaysInMonth('2026-12'), [
+      '2026-12-06',
+      '2026-12-13',
+      '2026-12-20',
+      '2026-12-27'
+    ]);
+  });
+
+  it('computes Total Working Days, Allocated Working Days, and Leave per employee and exports Monthly Summary Excel', async () => {
+    const holidays = [
+      { date: '2026-12-06', label: 'Sunday' },
+      { date: '2026-12-13', label: 'Sunday' },
+      { date: '2026-12-20', label: 'Sunday' },
+      { date: '2026-12-25', label: 'Christmas' },
+      { date: '2026-12-27', label: 'Sunday' }
+    ];
+
+    const rows = [
+      {
+        date: '2026-12-01',
+        time: '09:30:00',
+        punchType: 'in-time',
+        name: 'Varad Upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '18:30:00',
+        punchType: 'out-time',
+        name: 'varad  upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-02',
+        time: '09:35:00',
+        punchType: 'in-time',
+        name: 'Varad Upadhye',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 10,
+        accuracy: 15,
+        deviceId: 'd1',
+        sessionId: 's1'
+      },
+      {
+        date: '2026-12-01',
+        time: '09:40:00',
+        punchType: 'in-time',
+        name: 'Ajay',
+        latitude: 15.36,
+        longitude: 75.13,
+        distance: 12,
+        accuracy: 15,
+        deviceId: 'd2',
+        sessionId: 's1'
+      }
+    ];
+
+    const report = computeMonthlySummary({ monthStr: '2026-12', daysInMonth: 31, rows, holidays });
+    assert.equal(report.holidaysCount, 5);
+    assert.equal(report.allocatedWorkingDays, 26);
+    assert.equal(report.employees.length, 2);
+    assert.equal(report.employees[0].employeeName, 'Ajay');
+    assert.equal(report.employees[0].totalWorkingDays, 1);
+    assert.equal(report.employees[0].leaveDays, 25);
+    assert.equal(report.employees[1].employeeName, 'Varad Upadhye');
+    assert.equal(report.employees[1].totalWorkingDays, 2);
+    assert.equal(report.employees[1].leaveDays, 24);
+
+    const buf = await exportMonthlyWorkbookToBuffer({
+      monthStr: '2026-12',
+      daysInMonth: 31,
+      rows,
+      holidays
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const summaryWs = wb.getWorksheet('Monthly Summary');
+    assert.ok(summaryWs);
+    assert.equal(summaryWs.rowCount, 3);
+    assert.equal(summaryWs.getRow(2).getCell(1).value, 'Ajay');
+    assert.equal(summaryWs.getRow(2).getCell(5).value, 26);
+    assert.equal(summaryWs.getRow(2).getCell(6).value, 1);
+    assert.equal(summaryWs.getRow(2).getCell(7).value, 25);
+    assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
+    assert.equal(wb.getWorksheet('Attendance').rowCount, 5);
   });
 });

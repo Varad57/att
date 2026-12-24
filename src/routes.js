@@ -14,8 +14,9 @@ const {
   verifyStaticQrToken,
   verifyQrToken
 } = require('./token');
-const { getTodayDateString } = require('./excel');
+const { getTodayDateString, computeMonthlySummary } = require('./excel');
 const { PUNCH_TYPES, PUNCH_LABELS } = require('./attendance');
+const { MONTH_PATTERN, getMonthRange } = require('./holidays');
 const {
   ADMIN_COOKIE_NAME,
   DEVICE_COOKIE_NAME,
@@ -66,7 +67,7 @@ function parseNumberField(value, fallback) {
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { sessionStore } = services;
+  const { sessionStore, holidayStore } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -435,24 +436,129 @@ function createApp(config, services, options = {}) {
     }
   });
 
-  // Admin: Excel export
+  // Admin: holidays & monthly summary
+  app.get('/api/admin/holidays', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!holidayStore) {
+        return res.status(500).json({ error: 'Holiday store not configured' });
+      }
+      const today = getTodayDateString(config.timezone);
+      const month =
+        typeof req.query.month === 'string' && req.query.month.trim()
+          ? req.query.month.trim()
+          : today.slice(0, 7);
+      if (!MONTH_PATTERN.test(month)) {
+        return res.status(400).json({ error: 'Invalid month format, expected YYYY-MM' });
+      }
+
+      const { monthStr, daysInMonth } = getMonthRange(month);
+      const [holidays, rows] = await Promise.all([
+        holidayStore.listByMonth(monthStr),
+        attendanceStore.getRows({ month: monthStr })
+      ]);
+      const summary = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays });
+
+      return res.json({
+        month: monthStr,
+        daysInMonth,
+        holidays,
+        holidayCount: summary.holidaysCount,
+        allocatedWorkingDays: summary.allocatedWorkingDays,
+        employees: summary.employees
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/holidays', adminAuth, async (req, res, next) => {
+    try {
+      if (!holidayStore) {
+        return res.status(500).json({ error: 'Holiday store not configured' });
+      }
+      const { date, label } = req.body || {};
+      const holiday = await holidayStore.addHoliday(date, label);
+      return res.status(201).json({ ok: true, holiday });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/holidays/sundays', adminAuth, async (req, res, next) => {
+    try {
+      if (!holidayStore) {
+        return res.status(500).json({ error: 'Holiday store not configured' });
+      }
+      const today = getTodayDateString(config.timezone);
+      const month =
+        req.body && typeof req.body.month === 'string' && req.body.month.trim()
+          ? req.body.month.trim()
+          : today.slice(0, 7);
+      if (!MONTH_PATTERN.test(month)) {
+        return res.status(400).json({ error: 'Invalid month format, expected YYYY-MM' });
+      }
+      const holidays = await holidayStore.markSundays(month);
+      return res.json({ ok: true, markedCount: holidays.length, holidays });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.delete('/api/admin/holidays/:date', adminAuth, async (req, res, next) => {
+    try {
+      if (!holidayStore) {
+        return res.status(500).json({ error: 'Holiday store not configured' });
+      }
+      await holidayStore.removeHoliday(req.params.date);
+      return res.json({ ok: true });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: Excel export (supports ?date=YYYY-MM-DD, ?month=YYYY-MM, and ?type=...)
   app.get('/api/admin/export', adminAuth, async (req, res, next) => {
     try {
       const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
       const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
       if (date && !DATE_PATTERN.test(date)) {
         return res.status(400).json({ error: 'Invalid date format, expected YYYY-MM-DD' });
       }
+      if (month && !MONTH_PATTERN.test(month)) {
+        return res.status(400).json({ error: 'Invalid month format, expected YYYY-MM' });
+      }
       if (type && !PUNCH_TYPES.includes(type)) {
         return res.status(400).json({ error: 'Invalid attendance type filter' });
       }
-      const buffer = await attendanceStore.exportBuffer({
-        date: date || undefined,
-        punchType: type || undefined
-      });
-      const filename = type
-        ? `attendance-${date || 'all'}-${type}.xlsx`
-        : `attendance-${date || 'all'}.xlsx`;
+
+      let buffer;
+      let filename;
+      if (month && !date) {
+        const holidays = holidayStore ? await holidayStore.listByMonth(month) : [];
+        buffer = await attendanceStore.exportMonthlyBuffer({
+          month,
+          holidays,
+          punchType: type || undefined
+        });
+        filename = type ? `attendance-${month}-${type}.xlsx` : `attendance-${month}.xlsx`;
+      } else {
+        buffer = await attendanceStore.exportBuffer({
+          date: date || undefined,
+          punchType: type || undefined
+        });
+        filename = type
+          ? `attendance-${date || 'all'}-${type}.xlsx`
+          : `attendance-${date || 'all'}.xlsx`;
+      }
+
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

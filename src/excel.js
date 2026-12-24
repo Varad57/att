@@ -3,6 +3,8 @@
 const ExcelJS = require('exceljs');
 
 const SHEET_NAME = 'Attendance';
+const MONTHLY_SUMMARY_SHEET = 'Monthly Summary';
+const HOLIDAYS_SHEET = 'Holidays';
 
 const TYPE_SHEETS = [
   { type: 'in-time', name: 'In Time' },
@@ -24,6 +26,21 @@ const COLUMNS = [
   { header: 'Session ID', key: 'sessionId', width: 28 }
 ];
 
+const SUMMARY_COLUMNS = [
+  { header: 'Employee Name', key: 'employeeName', width: 26 },
+  { header: 'Month', key: 'month', width: 12 },
+  { header: 'Total Days in Month', key: 'daysInMonth', width: 20 },
+  { header: 'Holidays', key: 'holidaysCount', width: 12 },
+  { header: 'Allocated Working Days', key: 'allocatedWorkingDays', width: 24 },
+  { header: 'Total Working Days', key: 'totalWorkingDays', width: 20 },
+  { header: 'Leave', key: 'leaveDays', width: 12 }
+];
+
+const HOLIDAY_COLUMNS = [
+  { header: 'Date', key: 'date', width: 14 },
+  { header: 'Holiday / Reason', key: 'label', width: 28 }
+];
+
 /**
  * Prefix strings starting with =, +, -, or @ with a single quote to prevent Excel formula injection.
  */
@@ -33,6 +50,14 @@ function sanitizeForExcel(value) {
     return `'${str}`;
   }
   return str;
+}
+
+function normalizeEmployeeKey(name) {
+  return String(name ?? '')
+    .replace(/^'/, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 }
 
 /**
@@ -67,8 +92,8 @@ function getTodayDateString(timezone, now = new Date()) {
   return formatInTimezone(now, timezone).date;
 }
 
-function configureWorksheet(sheet) {
-  sheet.columns = COLUMNS.map((col) => ({
+function configureWorksheet(sheet, columns, lastColumnLetter) {
+  sheet.columns = columns.map((col) => ({
     header: col.header,
     key: col.key,
     width: col.width
@@ -79,12 +104,12 @@ function configureWorksheet(sheet) {
   headerRow.commit();
 
   sheet.views = [{ state: 'frozen', ySplit: 1 }];
-  sheet.autoFilter = 'A1:J1';
+  sheet.autoFilter = `A1:${lastColumnLetter}1`;
 }
 
 function addAttendanceWorksheet(workbook, sheetName, rows) {
   const sheet = workbook.addWorksheet(sheetName);
-  configureWorksheet(sheet);
+  configureWorksheet(sheet, COLUMNS, 'J');
   for (const row of rows) {
     sheet.addRow({
       date: row.date,
@@ -102,11 +127,92 @@ function addAttendanceWorksheet(workbook, sheetName, rows) {
   return sheet;
 }
 
+/**
+ * Compute per-employee monthly working days, allocated working days, and leave count.
+ */
+function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays }) {
+  const holidayDates = new Set((holidays || []).map((h) => h.date));
+  const holidaysCount = holidayDates.size;
+  const allocatedWorkingDays = Math.max(0, daysInMonth - holidaysCount);
+
+  const byEmployee = new Map();
+  for (const row of rows || []) {
+    const key = normalizeEmployeeKey(row.name);
+    if (!key) continue;
+    let entry = byEmployee.get(key);
+    if (!entry) {
+      entry = {
+        employeeName: sanitizeForExcel(String(row.name).replace(/^'/, '').trim()),
+        dates: new Set()
+      };
+      byEmployee.set(key, entry);
+    }
+    if (row.date) {
+      entry.dates.add(row.date);
+    }
+  }
+
+  const summary = Array.from(byEmployee.values())
+    .sort((a, b) => a.employeeName.localeCompare(b.employeeName, undefined, { sensitivity: 'base' }))
+    .map((entry) => {
+      const totalWorkingDays = entry.dates.size;
+      const leaveDays = Math.max(0, allocatedWorkingDays - totalWorkingDays);
+      return {
+        employeeName: entry.employeeName,
+        month: monthStr,
+        daysInMonth,
+        holidaysCount,
+        allocatedWorkingDays,
+        totalWorkingDays,
+        leaveDays
+      };
+    });
+
+  return {
+    month: monthStr,
+    daysInMonth,
+    holidaysCount,
+    allocatedWorkingDays,
+    employees: summary
+  };
+}
+
 function buildWorkbookFromRows(rows, options = {}) {
   const workbook = new ExcelJS.Workbook();
   addAttendanceWorksheet(workbook, SHEET_NAME, rows);
 
   if (!options.punchType) {
+    for (const def of TYPE_SHEETS) {
+      const subset = rows.filter((r) => r.punchType === def.type);
+      addAttendanceWorksheet(workbook, def.name, subset);
+    }
+  }
+
+  return workbook;
+}
+
+function buildMonthlyWorkbook({ monthStr, daysInMonth, rows, holidays, punchType }) {
+  const workbook = new ExcelJS.Workbook();
+  const report = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays });
+
+  const summarySheet = workbook.addWorksheet(MONTHLY_SUMMARY_SHEET);
+  configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'G');
+  for (const item of report.employees) {
+    summarySheet.addRow(item);
+  }
+
+  const holidaysSheet = workbook.addWorksheet(HOLIDAYS_SHEET);
+  configureWorksheet(holidaysSheet, HOLIDAY_COLUMNS, 'B');
+  for (const holiday of holidays || []) {
+    holidaysSheet.addRow({
+      date: holiday.date,
+      label: sanitizeForExcel(holiday.label)
+    });
+  }
+
+  addAttendanceWorksheet(workbook, SHEET_NAME, rows);
+
+  if (!punchType) {
     for (const def of TYPE_SHEETS) {
       const subset = rows.filter((r) => r.punchType === def.type);
       addAttendanceWorksheet(workbook, def.name, subset);
@@ -122,13 +228,26 @@ async function exportRowsToBuffer(rows, options = {}) {
   return Buffer.from(buf);
 }
 
+async function exportMonthlyWorkbookToBuffer(params) {
+  const workbook = buildMonthlyWorkbook(params);
+  const buf = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buf);
+}
+
 module.exports = {
   SHEET_NAME,
+  MONTHLY_SUMMARY_SHEET,
+  HOLIDAYS_SHEET,
   TYPE_SHEETS,
   COLUMNS,
+  SUMMARY_COLUMNS,
+  HOLIDAY_COLUMNS,
   sanitizeForExcel,
   formatInTimezone,
   getTodayDateString,
+  computeMonthlySummary,
   buildWorkbookFromRows,
-  exportRowsToBuffer
+  buildMonthlyWorkbook,
+  exportRowsToBuffer,
+  exportMonthlyWorkbookToBuffer
 };

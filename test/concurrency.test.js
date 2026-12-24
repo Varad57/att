@@ -8,6 +8,7 @@ const ExcelJS = require('exceljs');
 const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
+const { createHolidayStore } = require('../src/holidays');
 const { createApp } = require('../src/routes');
 const { generateStaticQrToken } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
@@ -27,9 +28,14 @@ describe('attendance concurrency', () => {
     const { supabase } = createMockSupabase(config);
     const sessionStore = createSessionStore(supabase);
     const attendanceStore = createAttendanceStore(supabase, config.timezone);
-    await Promise.all([sessionStore.init(), attendanceStore.init()]);
+    const holidayStore = createHolidayStore(supabase);
+    await Promise.all([sessionStore.init(), attendanceStore.init(), holidayStore.init()]);
 
-    const app = createApp(config, { sessionStore, attendanceStore }, { disableRateLimit: true });
+    const app = createApp(
+      config,
+      { sessionStore, attendanceStore, holidayStore },
+      { disableRateLimit: true }
+    );
     const server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
