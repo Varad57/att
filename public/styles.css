@@ -386,6 +386,20 @@ th {
   outline-offset: 2px;
 }
 
+.punch-option input[type="radio"]:disabled + .punch-box {
+  opacity: 0.55;
+  background: #f1f5f9;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.punch-option input[type="radio"]:disabled + .punch-box.is-done {
+  opacity: 0.85;
+  border-color: #86efac;
+  background: var(--success-bg);
+  color: #166534;
+}
+
 .calendar-weekdays,
 .calendar-grid {
   display: grid;

@@ -506,7 +506,23 @@ describe('QR and attendance API (Supabase-backed)', () => {
     });
     assert.equal(oldLocRes.status, 403);
 
-    await fetch(`${baseUrl}/api/attendance`, {
+    const formulaInRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: '-Formula Name',
+        punchType: 'in-time',
+        deviceId: 'dev-export-1',
+        lat: 15.3597,
+        lng: 75.1361,
+        accuracy: 10
+      })
+    });
+    assert.equal(formulaInRes.status, 201);
+
+    const formulaLunchOutRes = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -520,8 +536,9 @@ describe('QR and attendance API (Supabase-backed)', () => {
         accuracy: 10
       })
     });
+    assert.equal(formulaLunchOutRes.status, 201);
 
-    await fetch(`${baseUrl}/api/attendance`, {
+    const inUserRes = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -535,13 +552,16 @@ describe('QR and attendance API (Supabase-backed)', () => {
         accuracy: 10
       })
     });
+    assert.equal(inUserRes.status, 201);
 
     const listRes = await fetch(`${baseUrl}/api/admin/attendance`, { headers: { cookie } });
     assert.equal(listRes.status, 200);
     const { rows } = await listRes.json();
-    assert.equal(rows.length, 2);
-    assert.equal(rows[0].punchType, 'lunch-out-time');
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].punchType, 'in-time');
     assert.equal(rows[0].name, "'-Formula Name");
+    assert.equal(rows[1].punchType, 'lunch-out-time');
+    assert.equal(rows[1].name, "'-Formula Name");
 
     const filteredListRes = await fetch(
       `${baseUrl}/api/admin/attendance?type=in-time`,
@@ -549,8 +569,8 @@ describe('QR and attendance API (Supabase-backed)', () => {
     );
     assert.equal(filteredListRes.status, 200);
     const filteredList = await filteredListRes.json();
-    assert.equal(filteredList.rows.length, 1);
-    assert.equal(filteredList.rows[0].name, 'In User');
+    assert.equal(filteredList.rows.length, 2);
+    assert.equal(filteredList.rows[1].name, 'In User');
 
     const exportAll = await fetch(`${baseUrl}/api/admin/export`, { headers: { cookie } });
     assert.equal(exportAll.status, 200);
@@ -562,10 +582,12 @@ describe('QR and attendance API (Supabase-backed)', () => {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
     const ws = wb.getWorksheet('Attendance');
-    assert.equal(ws.rowCount, 3);
-    assert.equal(ws.getRow(2).getCell(3).value, 'lunch-out-time');
+    assert.equal(ws.rowCount, 4);
+    assert.equal(ws.getRow(2).getCell(3).value, 'in-time');
     assert.equal(ws.getRow(2).getCell(4).value, "'-Formula Name");
-    assert.equal(wb.getWorksheet('In Time').rowCount, 2);
+    assert.equal(ws.getRow(3).getCell(3).value, 'lunch-out-time');
+    assert.equal(ws.getRow(3).getCell(4).value, "'-Formula Name");
+    assert.equal(wb.getWorksheet('In Time').rowCount, 3);
     assert.equal(wb.getWorksheet('Lunch Out Time').rowCount, 2);
     assert.equal(wb.getWorksheet('Lunch In Time').rowCount, 1);
     assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
@@ -762,7 +784,9 @@ describe('QR and attendance API (Supabase-backed)', () => {
     }
     for (const [isoUtc, punchType] of [
       ['2026-12-24T05:00:00.000Z', 'in-time'],
-      ['2026-12-24T09:30:00.000Z', 'out-time']
+      ['2026-12-24T07:00:00.000Z', 'lunch-out-time'],
+      ['2026-12-24T08:00:00.000Z', 'lunch-in-time'],
+      ['2026-12-24T10:30:00.000Z', 'out-time']
     ]) {
       await ctx.attendanceStore.appendAttendanceIfAllowed({
         name: 'Rohan Verma',
@@ -867,5 +891,121 @@ describe('QR and attendance API (Supabase-backed)', () => {
     } finally {
       await new Promise((resolve) => rlServer.close(resolve));
     }
+  });
+
+  it('enforces strict sequential punches and returns current sequence status', async () => {
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const tok = generateStaticQrToken(active.secret, active.id);
+    const deviceId = 'dev-seq-1';
+
+    // Status initially expects in-time
+    let statusRes = await fetch(
+      `${baseUrl}/api/attendance/status?s=${encodeURIComponent(active.id)}&t=${encodeURIComponent(tok)}&d=${encodeURIComponent(deviceId)}`
+    );
+    assert.equal(statusRes.status, 200);
+    let statusJson = await statusRes.json();
+    assert.deepEqual(statusJson.markedTypes, []);
+    assert.equal(statusJson.nextType, 'in-time');
+
+    // Out-of-order punches before in-time are rejected
+    for (const badType of ['lunch-out-time', 'lunch-in-time', 'out-time']) {
+      const badRes = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: active.id,
+          token: tok,
+          name: 'Alice',
+          punchType: badType,
+          deviceId,
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 10
+        })
+      });
+      assert.equal(badRes.status, 400);
+      const badJson = await badRes.json();
+      assert.equal(badJson.expectedType, 'in-time');
+    }
+
+    // 1. In Time succeeds
+    let res = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Alice',
+        punchType: 'in-time',
+        deviceId,
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(res.status, 201);
+    let body = await res.json();
+    assert.equal(body.nextType, 'lunch-out-time');
+
+    // Even from a fresh Incognito/other device, same employee name cannot jump to out-time
+    const incognitoSkip = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'alice',
+        punchType: 'out-time',
+        deviceId: 'dev-seq-incognito',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(incognitoSkip.status, 400);
+    assert.equal((await incognitoSkip.json()).expectedType, 'lunch-out-time');
+
+    // 2. Lunch Out Time -> 3. Lunch In Time -> 4. Out Time
+    for (const [punchType, expectedNext] of [
+      ['lunch-out-time', 'lunch-in-time'],
+      ['lunch-in-time', 'out-time'],
+      ['out-time', null]
+    ]) {
+      res = await fetch(`${baseUrl}/api/attendance`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: active.id,
+          token: tok,
+          name: 'Alice',
+          punchType,
+          deviceId,
+          lat: 28.614,
+          lng: 77.209,
+          accuracy: 10
+        })
+      });
+      assert.equal(res.status, 201);
+      body = await res.json();
+      assert.equal(body.nextType, expectedNext);
+    }
+
+    // Status now shows all 4 done and nextType = null
+    statusRes = await fetch(
+      `${baseUrl}/api/attendance/status?s=${encodeURIComponent(active.id)}&t=${encodeURIComponent(tok)}&d=${encodeURIComponent(deviceId)}`
+    );
+    assert.equal(statusRes.status, 200);
+    statusJson = await statusRes.json();
+    assert.deepEqual(statusJson.markedTypes, [
+      'in-time',
+      'lunch-out-time',
+      'lunch-in-time',
+      'out-time'
+    ]);
+    assert.equal(statusJson.nextType, null);
   });
 });

@@ -26,7 +26,12 @@ const {
   exportMonthlyWorkbookToBuffer
 } = require('../src/excel');
 const { getMonthRange, getSundaysInMonth } = require('../src/holidays');
-const { normalizeName, createAttendanceStore } = require('../src/attendance');
+const {
+  PUNCH_SEQUENCE,
+  getNextRequiredPunchType,
+  normalizeName,
+  createAttendanceStore
+} = require('../src/attendance');
 const {
   DEVICE_COOKIE_NAME,
   issueDeviceDayToken,
@@ -293,10 +298,10 @@ describe('multi-browser and incognito attendance unit checks', () => {
     });
     assert.equal(sameTypeCoworker.duplicateType, true);
 
-    // Complete remaining 3 punch types on that device
+    // Complete remaining 3 punch types in sequence on that device
     for (const [idx, punchType] of ['lunch-out-time', 'lunch-in-time', 'out-time'].entries()) {
       const res = await store.appendAttendanceIfAllowed({
-        name: `Employee ${idx + 3}`,
+        name: 'Employee One',
         punchType,
         lat: 28.6139,
         lng: 77.209,
@@ -309,7 +314,20 @@ describe('multi-browser and incognito attendance unit checks', () => {
       assert.equal(res.limitReached, false);
     }
 
-    // 5th attempt on same device (even with a new name) hits daily limit
+    // 5th attempt on same device (even with a new name) is blocked
+    const fifthAttempt = await store.appendAttendanceIfAllowed({
+      name: 'Employee Five',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 15,
+      deviceId: 'shared-browser-uuid',
+      sessionId: 'sess-1',
+      timestamp: ts + 60_000
+    });
+    assert.equal(fifthAttempt.duplicateType, true);
+
     const rows = await store.getRows({ date: '2026-12-22' });
     assert.equal(rows.length, 4);
   });
@@ -568,5 +586,22 @@ describe('monthly holidays and employee working summary', () => {
 
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
     assert.equal(wb.getWorksheet('Attendance').rowCount, 11);
+  });
+
+  it('computes strict sequential punch order', () => {
+    assert.deepEqual(PUNCH_SEQUENCE, [
+      'in-time',
+      'lunch-out-time',
+      'lunch-in-time',
+      'out-time'
+    ]);
+    assert.equal(getNextRequiredPunchType([]), 'in-time');
+    assert.equal(getNextRequiredPunchType(['in-time']), 'lunch-out-time');
+    assert.equal(getNextRequiredPunchType(['in-time', 'lunch-out-time']), 'lunch-in-time');
+    assert.equal(
+      getNextRequiredPunchType(['in-time', 'lunch-out-time', 'lunch-in-time']),
+      'out-time'
+    );
+    assert.equal(getNextRequiredPunchType(PUNCH_SEQUENCE), null);
   });
 });

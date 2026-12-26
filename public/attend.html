@@ -81,6 +81,7 @@
     (function () {
       const DEVICE_ID_KEY = 'qr_attendance_device_id';
       const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
+      const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
       const PUNCH_LABELS = {
         'in-time': 'In Time',
         'out-time': 'Out Time',
@@ -91,7 +92,6 @@
       const params = new URLSearchParams(window.location.search);
       const sessionId = params.get('s') || '';
       const token = params.get('t') || '';
-      const preselectedType = params.get('p') || '';
 
       const formView = document.getElementById('form-view');
       const successView = document.getElementById('success-view');
@@ -126,6 +126,49 @@
       function getSelectedPunchType() {
         const selected = punchInputs.find((input) => input.checked);
         return selected ? selected.value : '';
+      }
+
+      function applyPunchSequence(markedTypes, nextType) {
+        const markedSet = new Set(Array.isArray(markedTypes) ? markedTypes : []);
+        for (const input of punchInputs) {
+          const val = input.value;
+          const box = input.nextElementSibling;
+          const isDone = markedSet.has(val);
+          const isAllowed = Boolean(nextType) && val === nextType;
+          input.disabled = !isAllowed;
+          input.checked = isAllowed;
+          if (box) {
+            box.classList.toggle('is-done', isDone);
+            box.textContent = PUNCH_LABELS[val] + (isDone ? ' ✓' : '');
+          }
+        }
+        updateSubmitState();
+      }
+
+      async function loadAttendanceStatus() {
+        try {
+          const statusUrl =
+            '/api/attendance/status?s=' +
+            encodeURIComponent(sessionId) +
+            '&t=' +
+            encodeURIComponent(token) +
+            '&d=' +
+            encodeURIComponent(getDeviceId());
+          const res = await fetch(statusUrl, { cache: 'no-store' });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (data.error) {
+              showError(data.error);
+            }
+            return;
+          }
+          applyPunchSequence(data.markedTypes || [], data.nextType);
+          if (!data.nextType) {
+            showError('All 4 attendance punches have already been marked today.');
+          }
+        } catch (_err) {
+          // Keep default first-step lock if status request fails temporarily
+        }
       }
 
       function showError(msg) {
@@ -317,6 +360,14 @@
 
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            if (Object.prototype.hasOwnProperty.call(data, 'expectedType')) {
+              const expectedIdx = data.expectedType
+                ? PUNCH_SEQUENCE.indexOf(data.expectedType)
+                : PUNCH_SEQUENCE.length;
+              const inferredMarked =
+                expectedIdx >= 0 ? PUNCH_SEQUENCE.slice(0, expectedIdx) : [];
+              applyPunchSequence(inferredMarked, data.expectedType);
+            }
             showError(data.error || 'Could not mark attendance. Please try again.');
             return;
           }
@@ -337,17 +388,13 @@
         }
       });
 
-      if (preselectedType) {
-        const matched = punchInputs.find((input) => input.value === preselectedType);
-        if (matched) {
-          matched.checked = true;
-        }
-      }
+      applyPunchSequence([], PUNCH_SEQUENCE[0]);
 
       if (!sessionId || !token) {
         showError('Invalid QR link. Please scan the attendance QR code again.');
         locStatusEl.textContent = 'Waiting for a valid QR scan.';
       } else {
+        loadAttendanceStatus();
         requestLocation();
       }
     })();

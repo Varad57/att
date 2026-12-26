@@ -15,7 +15,12 @@ const {
   verifyQrToken
 } = require('./token');
 const { getTodayDateString, computeMonthlySummary } = require('./excel');
-const { PUNCH_TYPES, PUNCH_LABELS } = require('./attendance');
+const {
+  PUNCH_SEQUENCE,
+  PUNCH_TYPES,
+  PUNCH_LABELS,
+  getNextRequiredPunchType
+} = require('./attendance');
 const { MONTH_PATTERN, getMonthRange } = require('./holidays');
 const {
   ADMIN_COOKIE_NAME,
@@ -61,6 +66,23 @@ function parseNumberField(value, fallback) {
   }
   const num = Number(value);
   return Number.isFinite(num) ? num : NaN;
+}
+
+async function validateSessionAndToken(sessionStore, config, sessionId, token) {
+  const session = await sessionStore.getSessionById(sessionId);
+  if (!session || !sessionStore.isOpen(session)) {
+    return { error: 'Session is closed', session: null };
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const isValidToken = config.qrStatic
+    ? verifyStaticQrToken(session.secret, session.id, token)
+    : verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds);
+  if (!isValidToken) {
+    return { error: 'QR expired, please scan again', session: null };
+  }
+
+  return { error: null, session };
 }
 
 /**
@@ -140,6 +162,44 @@ function createApp(config, services, options = {}) {
     }
   });
 
+  // Public: GET /api/attendance/status
+  app.get('/api/attendance/status', qrLimiter, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const sessionId = typeof req.query.s === 'string' ? req.query.s.trim() : '';
+      const token = typeof req.query.t === 'string' ? req.query.t.trim() : '';
+      const deviceId = typeof req.query.d === 'string' ? req.query.d.trim() : '';
+
+      const { error } = await validateSessionAndToken(sessionStore, config, sessionId, token);
+      if (error) {
+        return res.status(400).json({ error });
+      }
+
+      const todayDate = getTodayDateString(config.timezone);
+      const cookieTypes = getDeviceDayCookieTypes(config.appSecret, req.cookies, todayDate);
+      const dbTypes =
+        deviceId && deviceId.length <= 100
+          ? await attendanceStore.getDevicePunchTypes(deviceId, todayDate)
+          : [];
+      const markedTypes = PUNCH_SEQUENCE.filter(
+        (type) => cookieTypes.includes(type) || dbTypes.includes(type)
+      );
+      const nextType =
+        markedTypes.length >= config.maxDailyPerDevice
+          ? null
+          : getNextRequiredPunchType(markedTypes);
+
+      return res.json({
+        ok: true,
+        sequence: PUNCH_SEQUENCE,
+        markedTypes,
+        nextType
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   // Public: POST /api/attendance
   app.post('/api/attendance', attendanceLimiter, async (req, res, next) => {
     try {
@@ -166,19 +226,15 @@ function createApp(config, services, options = {}) {
         });
       }
 
-      // 2. Session exists and is open
-      const session = await sessionStore.getSessionById(sessionId);
-      if (!session || !sessionStore.isOpen(session)) {
-        return res.status(400).json({ error: 'Session is closed' });
-      }
-
-      // 3. Token is valid
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      const isValidToken = config.qrStatic
-        ? verifyStaticQrToken(session.secret, session.id, token)
-        : verifyQrToken(session.secret, session.id, token, nowSeconds, config.qrRotateSeconds);
-      if (!isValidToken) {
-        return res.status(400).json({ error: 'QR expired, please scan again' });
+      // 2 & 3. Session exists, is open, and token is valid
+      const { error: qrError, session } = await validateSessionAndToken(
+        sessionStore,
+        config,
+        sessionId,
+        token
+      );
+      if (qrError) {
+        return res.status(400).json({ error: qrError });
       }
 
       // 4. lat and lng are valid numbers in range
@@ -214,14 +270,17 @@ function createApp(config, services, options = {}) {
 
       const todayDate = getTodayDateString(config.timezone);
       const cookieTypes = getDeviceDayCookieTypes(config.appSecret, req.cookies, todayDate);
+      const expectedCookieType = getNextRequiredPunchType(cookieTypes);
       if (cookieTypes.includes(normalizedPunchType)) {
         return res.status(409).json({
-          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`,
+          expectedType: expectedCookieType
         });
       }
       if (cookieTypes.length >= config.maxDailyPerDevice) {
         return res.status(409).json({
-          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`,
+          expectedType: null
         });
       }
 
@@ -233,28 +292,45 @@ function createApp(config, services, options = {}) {
         distanceMeters,
         accuracy,
         deviceId: trimmedDeviceId,
+        cookieTypes,
         sessionId: session.id,
         maxDaily: config.maxDailyPerDevice
       });
 
       if (result.duplicateType) {
         return res.status(409).json({
-          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`,
+          expectedType: result.expectedType
+        });
+      }
+      if (result.outOfSequence) {
+        return res.status(400).json({
+          error: `Please mark ${PUNCH_LABELS[result.expectedType]} next before ${PUNCH_LABELS[normalizedPunchType]}`,
+          expectedType: result.expectedType
         });
       }
       if (result.duplicateName) {
         return res.status(409).json({
-          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${trimmedName}`
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${trimmedName}`,
+          expectedType: result.expectedType
+        });
+      }
+      if (result.outOfSequenceForName) {
+        return res.status(400).json({
+          error: `${trimmedName} must mark ${PUNCH_LABELS[result.expectedType]} next before ${PUNCH_LABELS[normalizedPunchType]}`,
+          expectedType: result.expectedType
         });
       }
       if (result.limitReached) {
         return res.status(409).json({
-          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for this device`,
+          expectedType: null
         });
       }
       if (result.limitReachedForName) {
         return res.status(409).json({
-          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${trimmedName}`
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${trimmedName}`,
+          expectedType: null
         });
       }
 
@@ -268,6 +344,8 @@ function createApp(config, services, options = {}) {
 
       return res.status(201).json({
         ok: true,
+        recordedTypes: result.recordedTypes,
+        nextType: getNextRequiredPunchType(result.recordedTypes),
         row: {
           date: result.row.date,
           time: result.row.time,

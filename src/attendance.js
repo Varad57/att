@@ -8,7 +8,8 @@ const {
 } = require('./excel');
 const { getMonthRange } = require('./holidays');
 
-const PUNCH_TYPES = ['in-time', 'out-time', 'lunch-out-time', 'lunch-in-time'];
+const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
+const PUNCH_TYPES = PUNCH_SEQUENCE;
 
 const PUNCH_LABELS = {
   'in-time': 'In Time',
@@ -16,6 +17,11 @@ const PUNCH_LABELS = {
   'lunch-out-time': 'Lunch Out Time',
   'lunch-in-time': 'Lunch In Time'
 };
+
+function getNextRequiredPunchType(markedTypes) {
+  const set = new Set(Array.isArray(markedTypes) ? markedTypes : []);
+  return PUNCH_SEQUENCE.find((type) => !set.has(type)) || null;
+}
 
 function normalizeName(name) {
   return String(name ?? '')
@@ -68,20 +74,58 @@ function createAttendanceStore(supabase, timezone) {
     }
 
     const allToday = Array.isArray(existingRows) ? existingRows : [];
+    const cookieTypes = Array.isArray(entry.cookieTypes) ? entry.cookieTypes : [];
     const rowsForDevice = allToday.filter((r) => r.device_id === deviceId);
-    if (rowsForDevice.some((r) => r.punch_type === punchType)) {
-      return { duplicateType: true, date, punchType };
+    const combinedDeviceTypes = PUNCH_SEQUENCE.filter(
+      (t) => cookieTypes.includes(t) || rowsForDevice.some((r) => r.punch_type === t)
+    );
+    const expectedForDevice = getNextRequiredPunchType(combinedDeviceTypes);
+
+    function reject(extra) {
+      return {
+        limitReached: false,
+        duplicateType: false,
+        duplicateName: false,
+        limitReachedForName: false,
+        outOfSequence: false,
+        outOfSequenceForName: false,
+        date,
+        punchType,
+        ...extra
+      };
     }
-    if (rowsForDevice.length >= maxDaily) {
-      return { limitReached: true, date, count: rowsForDevice.length };
+
+    if (combinedDeviceTypes.includes(punchType)) {
+      return reject({ duplicateType: true, expectedType: expectedForDevice });
+    }
+    if (combinedDeviceTypes.length >= maxDaily) {
+      return reject({ limitReached: true, expectedType: null });
     }
 
     const rowsForName = allToday.filter((r) => normalizeName(r.name) === normalizedEntryName);
-    if (rowsForName.some((r) => r.punch_type === punchType)) {
-      return { duplicateName: true, date, punchType, name: entry.name };
+    const nameTypes = rowsForName.map((r) => r.punch_type);
+    const expectedForName = getNextRequiredPunchType(nameTypes);
+    if (nameTypes.includes(punchType)) {
+      return reject({
+        duplicateName: true,
+        name: entry.name,
+        expectedType: expectedForName
+      });
     }
     if (rowsForName.length >= maxDaily) {
-      return { limitReachedForName: true, date, count: rowsForName.length, name: entry.name };
+      return reject({
+        limitReachedForName: true,
+        name: entry.name,
+        expectedType: null
+      });
+    }
+    if (expectedForName && punchType !== expectedForName) {
+      return reject({
+        outOfSequenceForName: true,
+        expectedType: expectedForName,
+        recordedTypes: PUNCH_SEQUENCE.filter((t) => nameTypes.includes(t)),
+        name: entry.name
+      });
     }
 
     const payload = {
@@ -112,15 +156,38 @@ function createAttendanceStore(supabase, timezone) {
       throw new Error(`Failed to record attendance: ${error.message}`);
     }
 
-    const recordedTypes = [...new Set([...rowsForDevice.map((r) => r.punch_type), punchType])];
+    const recordedTypes = PUNCH_SEQUENCE.filter(
+      (t) => combinedDeviceTypes.includes(t) || t === punchType
+    );
 
     return {
       limitReached: false,
       duplicateType: false,
       duplicateName: false,
+      limitReachedForName: false,
+      outOfSequence: false,
+      outOfSequenceForName: false,
       recordedTypes,
       row: mapAttendanceRow(data)
     };
+  }
+
+  async function getDevicePunchTypes(deviceId, date) {
+    if (!deviceId) {
+      return [];
+    }
+    const targetDate = date || formatInTimezone(new Date(), timezone).date;
+    const { data, error } = await supabase
+      .from('attendance')
+      .select('punch_type')
+      .eq('attendance_date', targetDate)
+      .eq('device_id', String(deviceId));
+
+    if (error) {
+      throw new Error(`Failed to fetch device attendance status: ${error.message}`);
+    }
+    const set = new Set((data || []).map((r) => r.punch_type));
+    return PUNCH_SEQUENCE.filter((type) => set.has(type));
   }
 
   async function getRows({ date, month, punchType } = {}) {
@@ -166,6 +233,7 @@ function createAttendanceStore(supabase, timezone) {
   return {
     init,
     appendAttendanceIfAllowed,
+    getDevicePunchTypes,
     getRows,
     exportBuffer,
     exportMonthlyBuffer
@@ -173,8 +241,10 @@ function createAttendanceStore(supabase, timezone) {
 }
 
 module.exports = {
+  PUNCH_SEQUENCE,
   PUNCH_TYPES,
   PUNCH_LABELS,
+  getNextRequiredPunchType,
   normalizeName,
   createAttendanceStore
 };
