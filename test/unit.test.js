@@ -604,4 +604,35 @@ describe('monthly holidays and employee working summary', () => {
     );
     assert.equal(getNextRequiredPunchType(PUNCH_SEQUENCE), null);
   });
+
+  it('counts 4 to 5 hours as half day and rejects hours outside 4-5h and <8h', () => {
+    const holidays = [];
+    const rows = [
+      // 4.0h -> Half Day (0.5)
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Exact Four', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd1', sessionId: 's1' },
+      { date: '2026-12-01', time: '14:00:00', punchType: 'out-time', name: 'Exact Four', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd1', sessionId: 's1' },
+      // 5.0h -> Half Day (0.5)
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Exact Five', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd2', sessionId: 's1' },
+      { date: '2026-12-01', time: '15:00:00', punchType: 'out-time', name: 'Exact Five', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd2', sessionId: 's1' },
+      // 6.0h -> Incomplete (0), since half day is 4 to 5 hours and full day is >= 8 hours
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Six Hours', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd3', sessionId: 's1' },
+      { date: '2026-12-01', time: '16:00:00', punchType: 'out-time', name: 'Six Hours', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd3', sessionId: 's1' },
+      // 3.5h -> Incomplete (0)
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Three Half', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd4', sessionId: 's1' },
+      { date: '2026-12-01', time: '13:30:00', punchType: 'out-time', name: 'Three Half', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd4', sessionId: 's1' }
+    ];
+
+    const summary = computeMonthlySummary({ monthStr: '2026-12', daysInMonth: 31, rows, holidays });
+    const byName = new Map(summary.employees.map((e) => [e.employeeName, e]));
+    assert.equal(byName.get('Exact Four').halfDays, 1);
+    assert.equal(byName.get('Exact Four').totalWorkingDays, 0.5);
+    assert.equal(byName.get('Exact Five').halfDays, 1);
+    assert.equal(byName.get('Exact Five').totalWorkingDays, 0.5);
+    assert.equal(byName.get('Six Hours').halfDays, 0);
+    assert.equal(byName.get('Six Hours').incompleteDays, 1);
+    assert.equal(byName.get('Six Hours').totalWorkingDays, 0);
+    assert.equal(byName.get('Three Half').halfDays, 0);
+    assert.equal(byName.get('Three Half').incompleteDays, 1);
+    assert.equal(byName.get('Three Half').totalWorkingDays, 0);
+  });
 });

@@ -10,7 +10,8 @@ const HOLIDAYS_SHEET = 'Holidays';
 const EXPECTED_IN_MINUTES = 10 * 60; // 10:00 AM constant
 const LUNCH_MIN_WINDOW_MINUTES = 60; // Minimum 1-hour lunch break window
 const FULL_DAY_MINUTES = 8 * 60; // >= 8 hours -> 1 full day
-const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to < 8 hours -> 0.5 half day
+const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to 5 hours -> 0.5 half day
+const HALF_DAY_MAX_MINUTES = 5 * 60;
 
 const TYPE_SHEETS = [
   { type: 'in-time', name: 'In Time' },
@@ -229,7 +230,7 @@ function buildDailyAttendanceRecords(rows) {
       if (workedMinutes >= FULL_DAY_MINUTES) {
         dayCredit = 1;
         dayStatus = 'Full Day';
-      } else if (workedMinutes >= HALF_DAY_MIN_MINUTES) {
+      } else if (workedMinutes >= HALF_DAY_MIN_MINUTES && workedMinutes <= HALF_DAY_MAX_MINUTES) {
         dayCredit = 0.5;
         dayStatus = 'Half Day';
       }
