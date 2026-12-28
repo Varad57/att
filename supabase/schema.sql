@@ -47,7 +47,7 @@ create table if not exists public.holidays (
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.employees (
+create table if not exists public.allowed_employees (
   name_key text primary key,
   display_name text not null,
   created_at timestamptz not null default now()
@@ -57,4 +57,4 @@ create table if not exists public.employees (
 alter table public.sessions enable row level security;
 alter table public.attendance enable row level security;
 alter table public.holidays enable row level security;
-alter table public.employees enable row level security;
+alter table public.allowed_employees enable row level security;

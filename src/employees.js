@@ -15,6 +15,8 @@ function isValidEmployeeName(name) {
   return cleaned.length >= 2 && cleaned.length <= 60 && NAME_PATTERN.test(cleaned);
 }
 
+const ALLOWED_EMPLOYEES_TABLE = 'allowed_employees';
+
 function isMissingEmployeesTableError(error) {
   if (!error) return false;
   const code = String(error.code || '');
@@ -22,20 +24,22 @@ function isMissingEmployeesTableError(error) {
   return (
     code === 'PGRST205' ||
     code === '42P01' ||
-    /employees/i.test(msg) && /(schema cache|does not exist|could not find the table)/i.test(msg)
+    (/allowed_employees/i.test(msg) &&
+      /(schema cache|does not exist|could not find the table)/i.test(msg))
   );
 }
 
-function createMissingTableError() {
+function createMissingTableError(error) {
+  const details = error && error.message ? ` (${error.code || 'ERR'}: ${error.message})` : '';
   const err = new Error(
-    'Database table "public.employees" does not exist yet. Run the SQL in supabase/schema.sql inside your Supabase SQL Editor, then try again.'
+    `Database table "public.allowed_employees" does not exist yet${details}. Run the SQL in supabase/schema.sql inside your Supabase SQL Editor, then try again.`
   );
   err.statusCode = 503;
   return err;
 }
 
 /**
- * Create an employee allowlist store backed by the Supabase `employees` table.
+ * Create an employee allowlist store backed by the Supabase `allowed_employees` table.
  */
 function createEmployeeStore(supabase) {
   async function init() {
@@ -44,14 +48,14 @@ function createEmployeeStore(supabase) {
 
   async function listEmployees({ throwIfMissing = false } = {}) {
     const { data, error } = await supabase
-      .from('employees')
+      .from(ALLOWED_EMPLOYEES_TABLE)
       .select('name_key, display_name, created_at')
       .order('display_name', { ascending: true });
 
     if (error) {
       if (isMissingEmployeesTableError(error)) {
         if (throwIfMissing) {
-          throw createMissingTableError();
+          throw createMissingTableError(error);
         }
         return [];
       }
@@ -100,13 +104,13 @@ function createEmployeeStore(supabase) {
     }
 
     const { data, error } = await supabase
-      .from('employees')
+      .from(ALLOWED_EMPLOYEES_TABLE)
       .upsert(rows, { onConflict: 'name_key' })
       .select('name_key, display_name');
 
     if (error) {
       if (isMissingEmployeesTableError(error)) {
-        throw createMissingTableError();
+        throw createMissingTableError(error);
       }
       throw new Error(`Failed to save employee names: ${error.message}`);
     }
@@ -126,14 +130,14 @@ function createEmployeeStore(supabase) {
     }
 
     const { data, error } = await supabase
-      .from('employees')
+      .from(ALLOWED_EMPLOYEES_TABLE)
       .delete()
       .eq('name_key', key)
       .select('name_key, display_name');
 
     if (error) {
       if (isMissingEmployeesTableError(error)) {
-        throw createMissingTableError();
+        throw createMissingTableError(error);
       }
       throw new Error(`Failed to remove employee: ${error.message}`);
     }

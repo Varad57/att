@@ -675,7 +675,7 @@ describe('monthly holidays and employee working summary', () => {
     // Missing Supabase table returns a helpful 503 error instead of crashing attendance
     const missingErr = {
       code: 'PGRST205',
-      message: "Could not find the table 'public.employees' in the schema cache"
+      message: "Could not find the table 'public.allowed_employees' in the schema cache"
     };
     const missingMock = {
       from() {
@@ -698,7 +698,7 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal((await missingStore.resolveSubmittedName('Varad Upadhye')).allowed, true);
     await assert.rejects(
       () => missingStore.addEmployees('Varad Upadhye'),
-      (err) => err.statusCode === 503 && /public\.employees/i.test(err.message)
+      (err) => err.statusCode === 503 && /public\.allowed_employees/i.test(err.message)
     );
   });
 });
