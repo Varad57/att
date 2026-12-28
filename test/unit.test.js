@@ -671,5 +671,34 @@ describe('monthly holidays and employee working summary', () => {
 
     await empStore.removeEmployee('Ajay Kumar');
     assert.equal((await empStore.resolveSubmittedName('ajaykumar')).allowed, false);
+
+    // Missing Supabase table returns a helpful 503 error instead of crashing attendance
+    const missingErr = {
+      code: 'PGRST205',
+      message: "Could not find the table 'public.employees' in the schema cache"
+    };
+    const missingMock = {
+      from() {
+        let isWrite = false;
+        return {
+          select() {
+            return isWrite ? Promise.resolve({ data: null, error: missingErr }) : this;
+          },
+          order() {
+            return Promise.resolve({ data: null, error: missingErr });
+          },
+          upsert() {
+            isWrite = true;
+            return this;
+          }
+        };
+      }
+    };
+    const missingStore = createEmployeeStore(missingMock);
+    assert.equal((await missingStore.resolveSubmittedName('Varad Upadhye')).allowed, true);
+    await assert.rejects(
+      () => missingStore.addEmployees('Varad Upadhye'),
+      (err) => err.statusCode === 503 && /public\.employees/i.test(err.message)
+    );
   });
 });

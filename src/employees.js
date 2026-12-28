@@ -15,6 +15,25 @@ function isValidEmployeeName(name) {
   return cleaned.length >= 2 && cleaned.length <= 60 && NAME_PATTERN.test(cleaned);
 }
 
+function isMissingEmployeesTableError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    /employees/i.test(msg) && /(schema cache|does not exist|could not find the table)/i.test(msg)
+  );
+}
+
+function createMissingTableError() {
+  const err = new Error(
+    'Database table "public.employees" does not exist yet. Run the SQL in supabase/schema.sql inside your Supabase SQL Editor, then try again.'
+  );
+  err.statusCode = 503;
+  return err;
+}
+
 /**
  * Create an employee allowlist store backed by the Supabase `employees` table.
  */
@@ -23,13 +42,19 @@ function createEmployeeStore(supabase) {
     // Schema is managed via supabase/schema.sql
   }
 
-  async function listEmployees() {
+  async function listEmployees({ throwIfMissing = false } = {}) {
     const { data, error } = await supabase
       .from('employees')
       .select('name_key, display_name, created_at')
       .order('display_name', { ascending: true });
 
     if (error) {
+      if (isMissingEmployeesTableError(error)) {
+        if (throwIfMissing) {
+          throw createMissingTableError();
+        }
+        return [];
+      }
       throw new Error(`Failed to fetch allowed employees: ${error.message}`);
     }
     return (data || []).map((row) => ({
@@ -80,6 +105,9 @@ function createEmployeeStore(supabase) {
       .select('name_key, display_name');
 
     if (error) {
+      if (isMissingEmployeesTableError(error)) {
+        throw createMissingTableError();
+      }
       throw new Error(`Failed to save employee names: ${error.message}`);
     }
 
@@ -104,6 +132,9 @@ function createEmployeeStore(supabase) {
       .select('name_key, display_name');
 
     if (error) {
+      if (isMissingEmployeesTableError(error)) {
+        throw createMissingTableError();
+      }
       throw new Error(`Failed to remove employee: ${error.message}`);
     }
     if (!data || data.length === 0) {
