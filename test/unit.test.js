@@ -616,9 +616,18 @@ describe('monthly holidays and employee working summary', () => {
       // 5.0h -> Half Day (0.5)
       { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Exact Five', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd2', sessionId: 's1' },
       { date: '2026-12-01', time: '15:00:00', punchType: 'out-time', name: 'Exact Five', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd2', sessionId: 's1' },
-      // 6.0h -> Incomplete (0), since half day is 4 to 5 hours and full day is >= 8 hours
+      // 6.0h -> Incomplete (0), since half day is 4 to 5 hours and full day is >= 7.5 hours
       { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Six Hours', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd3', sessionId: 's1' },
       { date: '2026-12-01', time: '16:00:00', punchType: 'out-time', name: 'Six Hours', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd3', sessionId: 's1' },
+      // 7.25h -> Incomplete (0), below 7h 30m full day threshold
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Seven Fifteen', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd5', sessionId: 's1' },
+      { date: '2026-12-01', time: '17:15:00', punchType: 'out-time', name: 'Seven Fifteen', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd5', sessionId: 's1' },
+      // 7.5h (7h 30m) -> Full Day (1)
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Seven Thirty', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd6', sessionId: 's1' },
+      { date: '2026-12-01', time: '17:30:00', punchType: 'out-time', name: 'Seven Thirty', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd6', sessionId: 's1' },
+      // 7.75h (7h 45m) -> Full Day (1)
+      { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Seven FortyFive', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd7', sessionId: 's1' },
+      { date: '2026-12-01', time: '17:45:00', punchType: 'out-time', name: 'Seven FortyFive', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd7', sessionId: 's1' },
       // 3.5h -> Incomplete (0)
       { date: '2026-12-01', time: '10:00:00', punchType: 'in-time', name: 'Three Half', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd4', sessionId: 's1' },
       { date: '2026-12-01', time: '13:30:00', punchType: 'out-time', name: 'Three Half', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd4', sessionId: 's1' }
@@ -633,6 +642,13 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(byName.get('Six Hours').halfDays, 0);
     assert.equal(byName.get('Six Hours').incompleteDays, 1);
     assert.equal(byName.get('Six Hours').totalWorkingDays, 0);
+    assert.equal(byName.get('Seven Fifteen').fullDays, 0);
+    assert.equal(byName.get('Seven Fifteen').incompleteDays, 1);
+    assert.equal(byName.get('Seven Thirty').fullDays, 1);
+    assert.equal(byName.get('Seven Thirty').totalWorkingDays, 1);
+    assert.equal(byName.get('Seven Thirty').totalExtraLessMinutes, -30);
+    assert.equal(byName.get('Seven FortyFive').fullDays, 1);
+    assert.equal(byName.get('Seven FortyFive').totalWorkingDays, 1);
     assert.equal(byName.get('Three Half').halfDays, 0);
     assert.equal(byName.get('Three Half').incompleteDays, 1);
     assert.equal(byName.get('Three Half').totalWorkingDays, 0);
