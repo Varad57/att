@@ -9,6 +9,7 @@ const { parseConfig } = require('../src/config');
 const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
 const { createHolidayStore } = require('../src/holidays');
+const { createEmployeeStore } = require('../src/employees');
 const { createApp } = require('../src/routes');
 const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
 const { createMockSupabase } = require('./helpers/mockSupabase');
@@ -33,15 +34,26 @@ function createTestContext(overrides = {}) {
   const sessionStore = createSessionStore(supabase);
   const attendanceStore = createAttendanceStore(supabase, config.timezone);
   const holidayStore = createHolidayStore(supabase);
+  const employeeStore = createEmployeeStore(supabase);
 
   return {
     config,
     sessionStore,
     attendanceStore,
     holidayStore,
+    employeeStore,
     async start(appOptions = {}) {
-      await Promise.all([sessionStore.init(), attendanceStore.init(), holidayStore.init()]);
-      const app = createApp(config, { sessionStore, attendanceStore, holidayStore }, appOptions);
+      await Promise.all([
+        sessionStore.init(),
+        attendanceStore.init(),
+        holidayStore.init(),
+        employeeStore.init()
+      ]);
+      const app = createApp(
+        config,
+        { sessionStore, attendanceStore, holidayStore, employeeStore },
+        appOptions
+      );
       const server = http.createServer(app);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -1007,5 +1019,104 @@ describe('QR and attendance API (Supabase-backed)', () => {
       'out-time'
     ]);
     assert.equal(statusJson.nextType, null);
+  });
+
+  it('enforces admin-managed employee allowlist ignoring case sensitivity and spaces', async () => {
+    const unauth = await fetch(`${baseUrl}/api/admin/employees`);
+    assert.equal(unauth.status, 401);
+
+    const { cookie } = await loginAdmin(baseUrl);
+    const addRes = await fetch(`${baseUrl}/api/admin/employees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ names: 'Varad Upadhye\nAjay Kumar, Deepali Gotadke' })
+    });
+    assert.equal(addRes.status, 201);
+    const addJson = await addRes.json();
+    assert.equal(addJson.allowlistActive, true);
+    assert.equal(addJson.employees.length, 3);
+
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const tok = generateStaticQrToken(active.secret, active.id);
+
+    // Unlisted / misspelled name is rejected with 403
+    const unlistedRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Vinayk Thora',
+        punchType: 'in-time',
+        deviceId: 'dev-wl-bad',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(unlistedRes.status, 403);
+    assert.match((await unlistedRes.json()).error, /registered employee list/i);
+
+    // Listed name without spaces and in lowercase matches canonical display name
+    const noSpaceRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: '  varadupadhye  ',
+        punchType: 'in-time',
+        deviceId: 'dev-wl-1',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(noSpaceRes.status, 201);
+    assert.equal((await noSpaceRes.json()).row.name, 'Varad Upadhye');
+
+    // Duplicate check catches uppercase + extra spaces as same person across browsers
+    const dupRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'VARAD   UPADHYE',
+        punchType: 'in-time',
+        deviceId: 'dev-wl-other',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Removing employee blocks subsequent attendance for that name
+    const delRes = await fetch(`${baseUrl}/api/admin/employees/varadupadhye`, {
+      method: 'DELETE',
+      headers: { cookie }
+    });
+    assert.equal(delRes.status, 200);
+
+    const afterDelRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Varad Upadhye',
+        punchType: 'lunch-out-time',
+        deviceId: 'dev-wl-1',
+        lat: 28.614,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(afterDelRes.status, 403);
   });
 });

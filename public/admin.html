@@ -74,6 +74,45 @@
         </div>
       </section>
 
+      <!-- Allowed Employee Names Card -->
+      <section class="card">
+        <div class="header-bar">
+          <h2 style="margin: 0;">Allowed Employee Names</h2>
+          <span id="employees-count-badge" class="badge">All names allowed (0 added)</span>
+        </div>
+        <p class="muted" style="margin-bottom: 10px;">
+          Enter specific employee names (comma or new-line separated). Matching ignores uppercase/lowercase and spaces (for example, <strong>varadupadhye</strong> matches <strong>Varad Upadhye</strong>). Once at least 1 name is added, only these names can mark attendance.
+        </p>
+        <form id="employee-form" style="margin-bottom: 14px;">
+          <div class="field">
+            <label for="employee-names-input">Add Employee Name(s)</label>
+            <textarea
+              id="employee-names-input"
+              rows="2"
+              placeholder="e.g. Varad Upadhye, Ajay, Deepali Gotadke"
+              required
+            ></textarea>
+          </div>
+          <button id="add-employees-btn" type="submit" class="btn btn-primary">Add Employee(s)</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Allowed Name</th>
+                <th>Match Key (No Case / Spaces)</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="employees-tbody">
+              <tr>
+                <td colspan="3" class="muted">No specific names added yet (all valid names allowed).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- Holidays & Monthly Summary Card -->
       <section class="card">
         <div class="header-bar">
@@ -262,6 +301,12 @@
       const holidayCalendarEl = document.getElementById('holiday-calendar');
       const holidaysTbody = document.getElementById('holidays-tbody');
       const monthlySummaryTbody = document.getElementById('monthly-summary-tbody');
+
+      const employeeForm = document.getElementById('employee-form');
+      const employeeNamesInput = document.getElementById('employee-names-input');
+      const addEmployeesBtn = document.getElementById('add-employees-btn');
+      const employeesCountBadge = document.getElementById('employees-count-badge');
+      const employeesTbody = document.getElementById('employees-tbody');
 
       const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
       let todayDate = '';
@@ -463,7 +508,12 @@
         loginView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
 
-        await Promise.all([refreshQr(), refreshAttendance(), refreshMonthlyReport()]);
+        await Promise.all([
+          refreshQr(),
+          refreshAttendance(),
+          refreshMonthlyReport(),
+          refreshEmployees()
+        ]);
         startPolling();
         return true;
       }
@@ -816,6 +866,115 @@
           showDashError('Network error while removing holiday');
         }
       }
+
+      function renderEmployees(data) {
+        const list = (data && data.employees) || [];
+        employeesCountBadge.textContent =
+          list.length > 0
+            ? 'Allowlist Active (' + list.length + ')'
+            : 'All names allowed (0 added)';
+
+        employeesTbody.innerHTML = '';
+        if (list.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 3;
+          td.className = 'muted';
+          td.textContent = 'No specific names added yet (all valid names allowed).';
+          tr.appendChild(td);
+          employeesTbody.appendChild(tr);
+          return;
+        }
+
+        for (const emp of list) {
+          const tr = document.createElement('tr');
+
+          const nameTd = document.createElement('td');
+          nameTd.textContent = emp.displayName;
+          tr.appendChild(nameTd);
+
+          const keyTd = document.createElement('td');
+          keyTd.textContent = emp.nameKey;
+          tr.appendChild(keyTd);
+
+          const actionTd = document.createElement('td');
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'btn btn-secondary';
+          removeBtn.style.minHeight = '32px';
+          removeBtn.style.padding = '4px 10px';
+          removeBtn.style.fontSize = '0.85rem';
+          removeBtn.textContent = 'Remove';
+          removeBtn.addEventListener('click', () => removeEmployee(emp.nameKey, emp.displayName));
+          actionTd.appendChild(removeBtn);
+          tr.appendChild(actionTd);
+
+          employeesTbody.appendChild(tr);
+        }
+      }
+
+      async function refreshEmployees() {
+        try {
+          const res = await fetch('/api/admin/employees', { cache: 'no-store' });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          renderEmployees(data);
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      async function removeEmployee(nameKey, displayName) {
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('/api/admin/employees/' + encodeURIComponent(nameKey), {
+            method: 'DELETE'
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not remove employee');
+            return;
+          }
+          showDashSuccess('Removed "' + displayName + '" from allowed employees.');
+          await refreshEmployees();
+        } catch (_err) {
+          showDashError('Network error while removing employee');
+        }
+      }
+
+      employeeForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const raw = employeeNamesInput.value.trim();
+        if (!raw) return;
+        showDashError('');
+        showDashSuccess('');
+        addEmployeesBtn.disabled = true;
+        try {
+          const res = await fetch('/api/admin/employees', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ names: raw })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not add employee name(s)');
+            return;
+          }
+          employeeNamesInput.value = '';
+          const addedCount = (data.added && data.added.length) || 0;
+          showDashSuccess('Saved ' + addedCount + ' employee name(s) to allowlist.');
+          renderEmployees(data);
+        } catch (_err) {
+          showDashError('Network error while saving employee names');
+        } finally {
+          addEmployeesBtn.disabled = false;
+        }
+      });
 
       holidayMonthInput.addEventListener('change', () => {
         refreshMonthlyReport();

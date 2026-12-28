@@ -6,6 +6,7 @@ const { createSupabaseClient } = require('./src/supabase');
 const { createSessionStore } = require('./src/sessions');
 const { createAttendanceStore } = require('./src/attendance');
 const { createHolidayStore } = require('./src/holidays');
+const { createEmployeeStore } = require('./src/employees');
 const { createApp } = require('./src/routes');
 
 function buildApp() {
@@ -14,19 +15,25 @@ function buildApp() {
   const sessionStore = createSessionStore(supabase);
   const attendanceStore = createAttendanceStore(supabase, config.timezone);
   const holidayStore = createHolidayStore(supabase);
-  const app = createApp(config, { sessionStore, attendanceStore, holidayStore });
-  return { app, config, sessionStore, attendanceStore, holidayStore };
+  const employeeStore = createEmployeeStore(supabase);
+  const app = createApp(config, { sessionStore, attendanceStore, holidayStore, employeeStore });
+  return { app, config, sessionStore, attendanceStore, holidayStore, employeeStore };
 }
 
 async function startServer() {
-  const { app, config, sessionStore, attendanceStore, holidayStore } = buildApp();
-  await Promise.all([sessionStore.init(), attendanceStore.init(), holidayStore.init()]);
+  const { app, config, sessionStore, attendanceStore, holidayStore, employeeStore } = buildApp();
+  await Promise.all([
+    sessionStore.init(),
+    attendanceStore.init(),
+    holidayStore.init(),
+    employeeStore.init()
+  ]);
 
   const server = app.listen(config.port, () => {
     console.log(`QR Attendance System listening on port ${config.port}`);
   });
 
-  return { app, server, config, sessionStore, attendanceStore, holidayStore };
+  return { app, server, config, sessionStore, attendanceStore, holidayStore, employeeStore };
 }
 
 let exportedApp = null;

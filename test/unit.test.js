@@ -26,6 +26,7 @@ const {
   exportMonthlyWorkbookToBuffer
 } = require('../src/excel');
 const { getMonthRange, getSundaysInMonth } = require('../src/holidays');
+const { createEmployeeStore } = require('../src/employees');
 const {
   PUNCH_SEQUENCE,
   getNextRequiredPunchType,
@@ -186,13 +187,14 @@ describe('Excel formula-injection escaping and workbook styling', () => {
     assert.equal(wb.getWorksheet('Out Time').rowCount, 1);
   });
 
-  it('normalizes employee names consistently for daily duplicate checks', () => {
-    assert.equal(normalizeName('Varad Upadhye'), 'varad upadhye');
-    assert.equal(normalizeName('  varad   UPADHYE '), 'varad upadhye');
-    assert.equal(normalizeName('Varad\t\tUpadhye'), 'varad upadhye');
-    assert.equal(normalizeName("'-Test  User"), '-test user');
-    assert.equal(normalizeName("Ángel   O'Connor-Smith"), "ángel o'connor-smith");
-    assert.equal(normalizeName('आरव  शर्मा'), 'आरव शर्मा');
+  it('normalizes employee names consistently ignoring case and spaces', () => {
+    assert.equal(normalizeName('Varad Upadhye'), 'varadupadhye');
+    assert.equal(normalizeName('  varad   UPADHYE '), 'varadupadhye');
+    assert.equal(normalizeName('VaradUpadhye'), 'varadupadhye');
+    assert.equal(normalizeName('Varad\t\tUpadhye'), 'varadupadhye');
+    assert.equal(normalizeName("'-Test  User"), '-testuser');
+    assert.equal(normalizeName("Ángel   O'Connor-Smith"), "ángelo'connor-smith");
+    assert.equal(normalizeName('आरव  शर्मा'), 'आरवशर्मा');
   });
 });
 
@@ -634,5 +636,40 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(byName.get('Three Half').halfDays, 0);
     assert.equal(byName.get('Three Half').incompleteDays, 1);
     assert.equal(byName.get('Three Half').totalWorkingDays, 0);
+  });
+
+  it('validates allowed employee names ignoring case sensitivity and spaces', async () => {
+    const { supabase } = createMockSupabase(parseConfig({ ...BASE_VALID_ENV }));
+    const empStore = createEmployeeStore(supabase);
+
+    // Empty allowlist initially allows valid names
+    const openCheck = await empStore.resolveSubmittedName('Any Employee');
+    assert.deepEqual(openCheck, {
+      allowed: true,
+      canonicalName: 'Any Employee',
+      restricted: false
+    });
+
+    await empStore.addEmployees('Varad Upadhye\nAjay Kumar, varadupadhye');
+    const list = await empStore.listEmployees();
+    assert.equal(list.length, 2); // varadupadhye deduplicated cleanly
+
+    const matched = await empStore.resolveSubmittedName('  VARAD   upadhye ');
+    assert.equal(matched.allowed, true);
+    assert.equal(matched.restricted, true);
+    assert.equal(matched.canonicalName, 'varadupadhye');
+
+    // Update display name casing cleanly via upsert
+    await empStore.addEmployees('Varad Upadhye');
+    const matchedNoSpace = await empStore.resolveSubmittedName('varadupadhye');
+    assert.equal(matchedNoSpace.allowed, true);
+    assert.equal(matchedNoSpace.canonicalName, 'Varad Upadhye');
+
+    const rejected = await empStore.resolveSubmittedName('Vinayk Thora');
+    assert.equal(rejected.allowed, false);
+    assert.equal(rejected.canonicalName, null);
+
+    await empStore.removeEmployee('Ajay Kumar');
+    assert.equal((await empStore.resolveSubmittedName('ajaykumar')).allowed, false);
   });
 });

@@ -22,6 +22,7 @@ const {
   getNextRequiredPunchType
 } = require('./attendance');
 const { MONTH_PATTERN, getMonthRange } = require('./holidays');
+const { cleanDisplayName, isValidEmployeeName } = require('./employees');
 const {
   ADMIN_COOKIE_NAME,
   DEVICE_COOKIE_NAME,
@@ -34,7 +35,6 @@ const {
   getCookieOptions
 } = require('./auth');
 
-const NAME_PATTERN = /^[\p{L}\p{M} .'-]+$/u;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function createLimiter(max, windowMs, enabled) {
@@ -89,7 +89,7 @@ async function validateSessionAndToken(sessionStore, config, sessionId, token) {
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { sessionStore, holidayStore } = services;
+  const { sessionStore, holidayStore, employeeStore } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -206,12 +206,8 @@ function createApp(config, services, options = {}) {
       const { sessionId, token, name, punchType, deviceId, lat, lng, accuracy } = req.body || {};
 
       // 1. Name validation
-      const trimmedName = typeof name === 'string' ? name.trim() : '';
-      if (
-        trimmedName.length < 2 ||
-        trimmedName.length > 60 ||
-        !NAME_PATTERN.test(trimmedName)
-      ) {
+      const trimmedName = cleanDisplayName(name);
+      if (!isValidEmployeeName(trimmedName)) {
         return res.status(400).json({
           error:
             'Name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
@@ -235,6 +231,19 @@ function createApp(config, services, options = {}) {
       );
       if (qrError) {
         return res.status(400).json({ error: qrError });
+      }
+
+      // 3b. Allowed employee name check (case-insensitive & space-insensitive when configured)
+      let finalName = trimmedName;
+      if (employeeStore) {
+        const resolved = await employeeStore.resolveSubmittedName(trimmedName);
+        if (!resolved.allowed) {
+          return res.status(403).json({
+            error:
+              'Your name is not in the registered employee list. Please check spelling or contact admin.'
+          });
+        }
+        finalName = resolved.canonicalName;
       }
 
       // 4. lat and lng are valid numbers in range
@@ -285,7 +294,7 @@ function createApp(config, services, options = {}) {
       }
 
       const result = await attendanceStore.appendAttendanceIfAllowed({
-        name: trimmedName,
+        name: finalName,
         punchType: normalizedPunchType,
         lat,
         lng,
@@ -311,13 +320,13 @@ function createApp(config, services, options = {}) {
       }
       if (result.duplicateName) {
         return res.status(409).json({
-          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${trimmedName}`,
+          error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${finalName}`,
           expectedType: result.expectedType
         });
       }
       if (result.outOfSequenceForName) {
         return res.status(400).json({
-          error: `${trimmedName} must mark ${PUNCH_LABELS[result.expectedType]} next before ${PUNCH_LABELS[normalizedPunchType]}`,
+          error: `${finalName} must mark ${PUNCH_LABELS[result.expectedType]} next before ${PUNCH_LABELS[normalizedPunchType]}`,
           expectedType: result.expectedType
         });
       }
@@ -329,7 +338,7 @@ function createApp(config, services, options = {}) {
       }
       if (result.limitReachedForName) {
         return res.status(409).json({
-          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${trimmedName}`,
+          error: `Daily attendance limit (${config.maxDailyPerDevice}) reached for ${finalName}`,
           expectedType: null
         });
       }
@@ -593,6 +602,61 @@ function createApp(config, services, options = {}) {
       }
       await holidayStore.removeHoliday(req.params.date);
       return res.json({ ok: true });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: allowed employee names (case- & space-insensitive allowlist)
+  app.get('/api/admin/employees', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const employees = await employeeStore.listEmployees();
+      return res.json({
+        employees,
+        allowlistActive: employees.length > 0
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/employees', adminAuth, async (req, res, next) => {
+    try {
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const body = req.body || {};
+      const input = body.names !== undefined ? body.names : body.name;
+      const added = await employeeStore.addEmployees(input);
+      const employees = await employeeStore.listEmployees();
+      return res.status(201).json({
+        ok: true,
+        added,
+        employees,
+        allowlistActive: employees.length > 0
+      });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  app.delete('/api/admin/employees/:nameKey', adminAuth, async (req, res, next) => {
+    try {
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const result = await employeeStore.removeEmployee(req.params.nameKey);
+      return res.json({ ok: true, ...result });
     } catch (err) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });

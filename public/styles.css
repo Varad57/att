@@ -135,6 +135,7 @@ p {
 .field input[type="number"],
 .field input[type="date"],
 .field input[type="month"],
+.field textarea,
 .field select {
   width: 100%;
   min-height: 44px;
@@ -148,6 +149,7 @@ p {
 }
 
 .field input:focus,
+.field textarea:focus,
 .field select:focus {
   outline: 2px solid var(--primary);
   outline-offset: 1px;

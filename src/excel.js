@@ -82,8 +82,7 @@ function sanitizeForExcel(value) {
 function normalizeEmployeeKey(name) {
   return String(name ?? '')
     .replace(/^'/, '')
-    .trim()
-    .replace(/\s+/g, ' ')
+    .replace(/\s+/g, '')
     .toLowerCase();
 }
 
@@ -439,6 +438,7 @@ module.exports = {
   SUMMARY_COLUMNS,
   HOLIDAY_COLUMNS,
   sanitizeForExcel,
+  normalizeEmployeeKey,
   parseTimeToMinutes,
   formatInTimezone,
   getTodayDateString,

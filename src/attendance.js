@@ -2,6 +2,7 @@
 
 const {
   sanitizeForExcel,
+  normalizeEmployeeKey,
   formatInTimezone,
   exportRowsToBuffer,
   exportMonthlyWorkbookToBuffer
@@ -23,13 +24,7 @@ function getNextRequiredPunchType(markedTypes) {
   return PUNCH_SEQUENCE.find((type) => !set.has(type)) || null;
 }
 
-function normalizeName(name) {
-  return String(name ?? '')
-    .replace(/^'/, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-}
+const normalizeName = normalizeEmployeeKey;
 
 function mapAttendanceRow(row) {
   return {

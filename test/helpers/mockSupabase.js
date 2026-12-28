@@ -10,7 +10,8 @@ function createMockSupabase(config) {
   const tables = {
     sessions: [],
     attendance: [],
-    holidays: []
+    holidays: [],
+    employees: []
   };
   let nextAttendanceId = 1;
 
@@ -121,6 +122,18 @@ function createMockSupabase(config) {
             inserted.push(tables.holidays[existingIdx]);
           } else {
             tables.holidays.push(row);
+            inserted.push(row);
+          }
+        } else if (tableName === 'employees') {
+          const existingIdx = tables.employees.findIndex(
+            (r) => r.name_key === item.name_key
+          );
+          const row = { created_at: new Date().toISOString(), ...item };
+          if (existingIdx >= 0) {
+            tables.employees[existingIdx] = { ...tables.employees[existingIdx], ...row };
+            inserted.push(tables.employees[existingIdx]);
+          } else {
+            tables.employees.push(row);
             inserted.push(row);
           }
         } else {
