@@ -12,14 +12,16 @@ const { createHolidayStore } = require('../src/holidays');
 const { createEmployeeStore } = require('../src/employees');
 const { createApp } = require('../src/routes');
 const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
-const { createMockSupabase } = require('./helpers/mockSupabase');
+const { createMockMysql } = require('./helpers/mockMysql');
 
 function createTestContext(overrides = {}) {
   const config = parseConfig({
     ADMIN_PASSWORD: 'admin-test-password',
     APP_SECRET: 'super-secret-signing-key-for-tests',
-    SUPABASE_URL: 'https://test-project.supabase.co',
-    SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+    DB_USER: 'test_user',
+    DB_PASSWORD: 'test_password',
+    DB_NAME: 'attendance_test',
+    COMPANY_NAME: 'Test Corp',
     COMPANY_LAT: '28.6139',
     COMPANY_LNG: '77.2090',
     RADIUS_METERS: '100',
@@ -30,14 +32,15 @@ function createTestContext(overrides = {}) {
     ...overrides
   });
 
-  const { supabase } = createMockSupabase(config);
-  const sessionStore = createSessionStore(supabase);
-  const attendanceStore = createAttendanceStore(supabase, config.timezone);
-  const holidayStore = createHolidayStore(supabase);
-  const employeeStore = createEmployeeStore(supabase);
+  const { db } = createMockMysql();
+  const sessionStore = createSessionStore(db);
+  const attendanceStore = createAttendanceStore(db, config.timezone);
+  const holidayStore = createHolidayStore(db);
+  const employeeStore = createEmployeeStore(db);
 
   return {
     config,
+    db,
     sessionStore,
     attendanceStore,
     holidayStore,
@@ -51,7 +54,7 @@ function createTestContext(overrides = {}) {
       ]);
       const app = createApp(
         config,
-        { sessionStore, attendanceStore, holidayStore, employeeStore },
+        { db, sessionStore, attendanceStore, holidayStore, employeeStore },
         appOptions
       );
       const server = http.createServer(app);
@@ -72,7 +75,7 @@ async function loginAdmin(baseUrl, password = 'admin-test-password') {
   return { res, cookie: setCookie.split(';')[0], setCookie };
 }
 
-describe('QR and attendance API (Supabase-backed)', () => {
+describe('QR and attendance API (MySQL-backed)', () => {
   let ctx;
   let server;
   let baseUrl;
@@ -1118,5 +1121,16 @@ describe('QR and attendance API (Supabase-backed)', () => {
       })
     });
     assert.equal(afterDelRes.status, 403);
+  });
+
+  it('exposes /api/health endpoint checking DB connectivity', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await res.json(), {
+      ok: true,
+      db: 'ok',
+      companyName: 'Test Corp'
+    });
   });
 });

@@ -8,8 +8,9 @@ const {
   parseConfig,
   EXAMPLE_ADMIN_PASSWORD,
   EXAMPLE_APP_SECRET,
-  EXAMPLE_SUPABASE_URL,
-  EXAMPLE_SUPABASE_SERVICE_ROLE_KEY
+  EXAMPLE_DB_USER,
+  EXAMPLE_DB_PASSWORD,
+  EXAMPLE_DB_NAME
 } = require('../src/config');
 const { haversineDistanceMeters, isValidCoords } = require('../src/geo');
 const {
@@ -38,17 +39,19 @@ const {
   issueDeviceDayToken,
   getDeviceDayCookieTypes
 } = require('../src/auth');
-const { createMockSupabase } = require('./helpers/mockSupabase');
+const { ensureSchema } = require('../src/db');
+const { createMockMysql } = require('./helpers/mockMysql');
 
 const BASE_VALID_ENV = {
   ADMIN_PASSWORD: 'my-strong-password',
   APP_SECRET: 'my-very-long-random-secret',
-  SUPABASE_URL: 'https://abcdef.supabase.co',
-  SUPABASE_SERVICE_ROLE_KEY: 'service-role-secret-value'
+  DB_USER: 'attendance_user',
+  DB_PASSWORD: 'db-secret-password',
+  DB_NAME: 'attendance_db'
 };
 
 describe('config validation', () => {
-  it('refuses missing or example ADMIN_PASSWORD, APP_SECRET, and Supabase vars', () => {
+  it('refuses missing or example ADMIN_PASSWORD, APP_SECRET, and MySQL DB vars', () => {
     assert.throws(() => parseConfig({}), /ADMIN_PASSWORD/);
     assert.throws(
       () => parseConfig({ ...BASE_VALID_ENV, ADMIN_PASSWORD: EXAMPLE_ADMIN_PASSWORD }),
@@ -59,25 +62,29 @@ describe('config validation', () => {
       /APP_SECRET/
     );
     assert.throws(
-      () => parseConfig({ ...BASE_VALID_ENV, SUPABASE_URL: EXAMPLE_SUPABASE_URL }),
-      /SUPABASE_URL/
+      () => parseConfig({ ...BASE_VALID_ENV, DB_USER: EXAMPLE_DB_USER }),
+      /DB_USER/
     );
     assert.throws(
-      () =>
-        parseConfig({
-          ...BASE_VALID_ENV,
-          SUPABASE_SERVICE_ROLE_KEY: EXAMPLE_SUPABASE_SERVICE_ROLE_KEY
-        }),
-      /SUPABASE_SERVICE_ROLE_KEY/
+      () => parseConfig({ ...BASE_VALID_ENV, DB_PASSWORD: EXAMPLE_DB_PASSWORD }),
+      /DB_PASSWORD/
+    );
+    assert.throws(
+      () => parseConfig({ ...BASE_VALID_ENV, DB_NAME: EXAMPLE_DB_NAME }),
+      /DB_NAME/
+    );
+    assert.throws(
+      () => parseConfig({ ...BASE_VALID_ENV, DATABASE_URL: 'postgres://user:pass@host/db' }),
+      /mysql:\/\//
     );
   });
 
-  it('parses defaults and overrides cleanly', () => {
+  it('parses defaults, overrides, and DATABASE_URL cleanly', () => {
     const cfg = parseConfig({
       ...BASE_VALID_ENV,
-      SUPABASE_URL: 'https://abcdef.supabase.co/rest/v1',
       COMPANY_LAT: '28.6139',
-      COMPANY_LNG: '77.2090'
+      COMPANY_LNG: '77.2090',
+      COMPANY_NAME: 'Acme Corp'
     });
     assert.equal(cfg.radiusMeters, 100);
     assert.equal(cfg.sessionMinutes, 20);
@@ -85,9 +92,28 @@ describe('config validation', () => {
     assert.equal(cfg.maxAccuracyMeters, 100);
     assert.equal(cfg.timezone, 'Asia/Kolkata');
     assert.equal(cfg.port, 3000);
+    assert.equal(cfg.companyName, 'Acme Corp');
     assert.equal(cfg.companyLat, 28.6139);
     assert.equal(cfg.companyLng, 77.209);
-    assert.equal(cfg.supabaseUrl, 'https://abcdef.supabase.co');
+    assert.equal(cfg.db.host, '127.0.0.1');
+    assert.equal(cfg.db.port, 3306);
+    assert.equal(cfg.db.user, 'attendance_user');
+    assert.equal(cfg.db.database, 'attendance_db');
+
+    const urlCfg = parseConfig({
+      ADMIN_PASSWORD: 'my-strong-password',
+      APP_SECRET: 'my-very-long-random-secret',
+      DATABASE_URL: 'mysql://cpanel_user:pass%40123@db.example.com:3307/client_a'
+    });
+    assert.equal(urlCfg.db.host, 'db.example.com');
+    assert.equal(urlCfg.db.port, 3307);
+    assert.equal(urlCfg.db.user, 'cpanel_user');
+    assert.equal(urlCfg.db.password, 'pass@123');
+    assert.equal(urlCfg.db.database, 'client_a');
+
+    // cPanel Passenger socket path PORT is accepted alongside numeric ports
+    const passengerCfg = parseConfig({ ...BASE_VALID_ENV, PORT: '/tmp/passenger.sock' });
+    assert.equal(passengerCfg.port, '/tmp/passenger.sock');
   });
 });
 
@@ -206,8 +232,8 @@ describe('multi-browser and incognito attendance unit checks', () => {
   });
 
   it('blocks same employee name across different browsers and incognito on the same day', async () => {
-    const { supabase } = createMockSupabase(testConfig);
-    const store = createAttendanceStore(supabase, 'Asia/Kolkata');
+    const { db } = createMockMysql();
+    const store = createAttendanceStore(db, 'Asia/Kolkata');
     const ts = Date.parse('2026-12-22T04:30:00.000Z'); // 10:00 IST
 
     const first = await store.appendAttendanceIfAllowed({
@@ -270,8 +296,8 @@ describe('multi-browser and incognito attendance unit checks', () => {
   });
 
   it('blocks same browser/device from repeating a punchType or exceeding 4 daily marks even with different names', async () => {
-    const { supabase } = createMockSupabase(testConfig);
-    const store = createAttendanceStore(supabase, 'Asia/Kolkata');
+    const { db } = createMockMysql();
+    const store = createAttendanceStore(db, 'Asia/Kolkata');
     const ts = Date.parse('2026-12-22T04:30:00.000Z');
 
     await store.appendAttendanceIfAllowed({
@@ -655,8 +681,8 @@ describe('monthly holidays and employee working summary', () => {
   });
 
   it('validates allowed employee names ignoring case sensitivity and spaces', async () => {
-    const { supabase } = createMockSupabase(parseConfig({ ...BASE_VALID_ENV }));
-    const empStore = createEmployeeStore(supabase);
+    const { db } = createMockMysql();
+    const empStore = createEmployeeStore(db);
 
     // Empty allowlist initially allows valid names
     const openCheck = await empStore.resolveSubmittedName('Any Employee');
@@ -688,33 +714,10 @@ describe('monthly holidays and employee working summary', () => {
     await empStore.removeEmployee('Ajay Kumar');
     assert.equal((await empStore.resolveSubmittedName('ajaykumar')).allowed, false);
 
-    // Missing Supabase table returns a helpful 503 error instead of crashing attendance
-    const missingErr = {
-      code: 'PGRST205',
-      message: "Could not find the table 'public.allowed_employees' in the schema cache"
-    };
-    const missingMock = {
-      from() {
-        let isWrite = false;
-        return {
-          select() {
-            return isWrite ? Promise.resolve({ data: null, error: missingErr }) : this;
-          },
-          order() {
-            return Promise.resolve({ data: null, error: missingErr });
-          },
-          upsert() {
-            isWrite = true;
-            return this;
-          }
-        };
-      }
-    };
-    const missingStore = createEmployeeStore(missingMock);
-    assert.equal((await missingStore.resolveSubmittedName('Varad Upadhye')).allowed, true);
-    await assert.rejects(
-      () => missingStore.addEmployees('Varad Upadhye'),
-      (err) => err.statusCode === 503 && /public\.allowed_employees/i.test(err.message)
-    );
+    // Schema initialization runs idempotently once per db pool
+    const schemaCallsBefore = db.getSchemaRuns();
+    assert.equal(schemaCallsBefore, 0);
+    await Promise.all([ensureSchema(db), ensureSchema(db), empStore.init()]);
+    assert.equal(db.getSchemaRuns(), 4); // 4 CREATE TABLE statements run once
   });
 });

@@ -11,29 +11,30 @@ const { createAttendanceStore } = require('../src/attendance');
 const { createHolidayStore } = require('../src/holidays');
 const { createApp } = require('../src/routes');
 const { generateStaticQrToken } = require('../src/token');
-const { createMockSupabase } = require('./helpers/mockSupabase');
+const { createMockMysql } = require('./helpers/mockMysql');
 
 describe('attendance concurrency', () => {
   it('handles 50 parallel valid submissions and exports all 50 rows to Excel', async () => {
     const config = parseConfig({
       ADMIN_PASSWORD: 'admin-test-password',
       APP_SECRET: 'super-secret-signing-key-for-tests',
-      SUPABASE_URL: 'https://test-project.supabase.co',
-      SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+      DB_USER: 'test_user',
+      DB_PASSWORD: 'test_password',
+      DB_NAME: 'attendance_test',
       COMPANY_LAT: '28.6139',
       COMPANY_LNG: '77.2090',
       RADIUS_METERS: '100'
     });
 
-    const { supabase } = createMockSupabase(config);
-    const sessionStore = createSessionStore(supabase);
-    const attendanceStore = createAttendanceStore(supabase, config.timezone);
-    const holidayStore = createHolidayStore(supabase);
+    const { db } = createMockMysql();
+    const sessionStore = createSessionStore(db);
+    const attendanceStore = createAttendanceStore(db, config.timezone);
+    const holidayStore = createHolidayStore(db);
     await Promise.all([sessionStore.init(), attendanceStore.init(), holidayStore.init()]);
 
     const app = createApp(
       config,
-      { sessionStore, attendanceStore, holidayStore },
+      { db, sessionStore, attendanceStore, holidayStore },
       { disableRateLimit: true }
     );
     const server = http.createServer(app);

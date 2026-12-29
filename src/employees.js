@@ -1,5 +1,6 @@
 'use strict';
 
+const { ensureSchema } = require('./db');
 const { normalizeEmployeeKey } = require('./excel');
 
 const NAME_PATTERN = /^[\p{L}\p{M} .'-]+$/u;
@@ -15,53 +16,19 @@ function isValidEmployeeName(name) {
   return cleaned.length >= 2 && cleaned.length <= 60 && NAME_PATTERN.test(cleaned);
 }
 
-const ALLOWED_EMPLOYEES_TABLE = 'allowed_employees';
-
-function isMissingEmployeesTableError(error) {
-  if (!error) return false;
-  const code = String(error.code || '');
-  const msg = String(error.message || '');
-  return (
-    code === 'PGRST205' ||
-    code === '42P01' ||
-    (/allowed_employees/i.test(msg) &&
-      /(schema cache|does not exist|could not find the table)/i.test(msg))
-  );
-}
-
-function createMissingTableError(error) {
-  const details = error && error.message ? ` (${error.code || 'ERR'}: ${error.message})` : '';
-  const err = new Error(
-    `Database table "public.allowed_employees" does not exist yet${details}. Run the SQL in supabase/schema.sql inside your Supabase SQL Editor, then try again.`
-  );
-  err.statusCode = 503;
-  return err;
-}
-
 /**
- * Create an employee allowlist store backed by the Supabase `allowed_employees` table.
+ * Create an employee allowlist store backed by the MySQL `allowed_employees` table.
  */
-function createEmployeeStore(supabase) {
+function createEmployeeStore(db) {
   async function init() {
-    // Schema is managed via supabase/schema.sql
+    await ensureSchema(db);
   }
 
-  async function listEmployees({ throwIfMissing = false } = {}) {
-    const { data, error } = await supabase
-      .from(ALLOWED_EMPLOYEES_TABLE)
-      .select('name_key, display_name, created_at')
-      .order('display_name', { ascending: true });
-
-    if (error) {
-      if (isMissingEmployeesTableError(error)) {
-        if (throwIfMissing) {
-          throw createMissingTableError(error);
-        }
-        return [];
-      }
-      throw new Error(`Failed to fetch allowed employees: ${error.message}`);
-    }
-    return (data || []).map((row) => ({
+  async function listEmployees() {
+    const [rows] = await db.query(
+      'SELECT name_key, display_name FROM allowed_employees ORDER BY display_name ASC'
+    );
+    return (rows || []).map((row) => ({
       nameKey: String(row.name_key),
       displayName: String(row.display_name)
     }));
@@ -103,21 +70,16 @@ function createEmployeeStore(supabase) {
       throw err;
     }
 
-    const { data, error } = await supabase
-      .from(ALLOWED_EMPLOYEES_TABLE)
-      .upsert(rows, { onConflict: 'name_key' })
-      .select('name_key, display_name');
+    const placeholders = rows.map(() => '(?, ?)').join(', ');
+    const params = rows.flatMap((r) => [r.name_key, r.display_name]);
+    await db.query(
+      `INSERT INTO allowed_employees (name_key, display_name) VALUES ${placeholders} ON DUPLICATE KEY UPDATE display_name = VALUES(display_name)`,
+      params
+    );
 
-    if (error) {
-      if (isMissingEmployeesTableError(error)) {
-        throw createMissingTableError(error);
-      }
-      throw new Error(`Failed to save employee names: ${error.message}`);
-    }
-
-    return (data || []).map((row) => ({
-      nameKey: String(row.name_key),
-      displayName: String(row.display_name)
+    return rows.map((row) => ({
+      nameKey: row.name_key,
+      displayName: row.display_name
     }));
   }
 
@@ -129,19 +91,11 @@ function createEmployeeStore(supabase) {
       throw err;
     }
 
-    const { data, error } = await supabase
-      .from(ALLOWED_EMPLOYEES_TABLE)
-      .delete()
-      .eq('name_key', key)
-      .select('name_key, display_name');
-
-    if (error) {
-      if (isMissingEmployeesTableError(error)) {
-        throw createMissingTableError(error);
-      }
-      throw new Error(`Failed to remove employee: ${error.message}`);
-    }
-    if (!data || data.length === 0) {
+    const [result] = await db.query(
+      'DELETE FROM allowed_employees WHERE name_key = ?',
+      [key]
+    );
+    if (!result || result.affectedRows === 0) {
       const err = new Error('Employee not found');
       err.statusCode = 404;
       throw err;

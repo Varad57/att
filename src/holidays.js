@@ -1,5 +1,7 @@
 'use strict';
 
+const { ensureSchema } = require('./db');
+
 const MONTH_PATTERN = /^\d{4}-\d{2}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -46,33 +48,31 @@ function getSundaysInMonth(monthStr) {
 }
 
 function mapHolidayRow(row) {
+  const dateVal =
+    row.holiday_date instanceof Date
+      ? row.holiday_date.toISOString().slice(0, 10)
+      : String(row.holiday_date).slice(0, 10);
   return {
-    date: String(row.holiday_date),
+    date: dateVal,
     label: String(row.label || 'Holiday')
   };
 }
 
 /**
- * Create a holiday store backed by the Supabase `holidays` table.
+ * Create a holiday store backed by the MySQL `holidays` table.
  */
-function createHolidayStore(supabase) {
+function createHolidayStore(db) {
   async function init() {
-    // Schema is managed via supabase/schema.sql
+    await ensureSchema(db);
   }
 
   async function listByMonth(monthStr) {
     const { startDate, endDate } = getMonthRange(monthStr);
-    const { data, error } = await supabase
-      .from('holidays')
-      .select('holiday_date, label')
-      .gte('holiday_date', startDate)
-      .lte('holiday_date', endDate)
-      .order('holiday_date', { ascending: true });
-
-    if (error) {
-      throw new Error(`Failed to fetch holidays: ${error.message}`);
-    }
-    return (data || []).map(mapHolidayRow);
+    const [rows] = await db.query(
+      'SELECT holiday_date, label FROM holidays WHERE holiday_date >= ? AND holiday_date <= ? ORDER BY holiday_date ASC',
+      [startDate, endDate]
+    );
+    return (rows || []).map(mapHolidayRow);
   }
 
   async function addHoliday(dateStr, label = 'National Holiday') {
@@ -82,19 +82,11 @@ function createHolidayStore(supabase) {
       throw err;
     }
     const cleanLabel = String(label || '').trim() || 'Holiday';
-    const { data, error } = await supabase
-      .from('holidays')
-      .upsert(
-        { holiday_date: dateStr, label: cleanLabel },
-        { onConflict: 'holiday_date' }
-      )
-      .select('holiday_date, label')
-      .single();
-
-    if (error) {
-      throw new Error(`Failed to save holiday: ${error.message}`);
-    }
-    return mapHolidayRow(data);
+    await db.query(
+      'INSERT INTO holidays (holiday_date, label) VALUES (?, ?) ON DUPLICATE KEY UPDATE label = VALUES(label)',
+      [dateStr, cleanLabel]
+    );
+    return { date: dateStr, label: cleanLabel };
   }
 
   async function markSundays(monthStr) {
@@ -102,16 +94,13 @@ function createHolidayStore(supabase) {
     if (sundays.length === 0) {
       return [];
     }
-    const rows = sundays.map((date) => ({ holiday_date: date, label: 'Sunday' }));
-    const { data, error } = await supabase
-      .from('holidays')
-      .upsert(rows, { onConflict: 'holiday_date' })
-      .select('holiday_date, label');
-
-    if (error) {
-      throw new Error(`Failed to mark Sundays: ${error.message}`);
-    }
-    return (data || []).map(mapHolidayRow);
+    const placeholders = sundays.map(() => '(?, ?)').join(', ');
+    const params = sundays.flatMap((date) => [date, 'Sunday']);
+    await db.query(
+      `INSERT INTO holidays (holiday_date, label) VALUES ${placeholders} ON DUPLICATE KEY UPDATE label = VALUES(label)`,
+      params
+    );
+    return sundays.map((date) => ({ date, label: 'Sunday' }));
   }
 
   async function removeHoliday(dateStr) {
@@ -120,14 +109,7 @@ function createHolidayStore(supabase) {
       err.statusCode = 400;
       throw err;
     }
-    const { error } = await supabase
-      .from('holidays')
-      .delete()
-      .eq('holiday_date', dateStr);
-
-    if (error) {
-      throw new Error(`Failed to remove holiday: ${error.message}`);
-    }
+    await db.query('DELETE FROM holidays WHERE holiday_date = ?', [dateStr]);
   }
 
   return {

@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { ensureSchema, toMysqlDateTime, fromMysqlDateTime } = require('./db');
 
 const ALWAYS_OPEN_MINUTES = 52560000; // 100 years in minutes
 const ALWAYS_OPEN_MS = 100 * 365 * 24 * 60 * 60 * 1000;
@@ -11,22 +12,22 @@ function mapSessionRow(row) {
     return null;
   }
   return {
-    id: row.id,
-    secret: row.secret,
-    startedAt: row.started_at,
-    endsAt: row.ends_at,
+    id: String(row.id),
+    secret: String(row.secret),
+    startedAt: fromMysqlDateTime(row.started_at),
+    endsAt: fromMysqlDateTime(row.ends_at),
     minutes: Number(row.minutes),
     lat: Number(row.lat),
     lng: Number(row.lng),
     radius: Number(row.radius),
-    endedEarlyAt: row.ended_early_at || null
+    endedEarlyAt: fromMysqlDateTime(row.ended_early_at)
   };
 }
 
 /**
- * Create a session store backed by the Supabase `sessions` table.
+ * Create a session store backed by the MySQL `sessions` table.
  */
-function createSessionStore(supabase) {
+function createSessionStore(db) {
   function isOpen(session, nowMs = Date.now()) {
     if (!session || session.endedEarlyAt) {
       return false;
@@ -36,40 +37,23 @@ function createSessionStore(supabase) {
   }
 
   async function init() {
-    // Schema is managed via supabase/schema.sql
+    await ensureSchema(db);
   }
 
   async function getActiveSession(nowMs = Date.now()) {
-    const nowIso = new Date(nowMs).toISOString();
-    const { data, error } = await supabase
-      .from('sessions')
-      .select('*')
-      .is('ended_early_at', null)
-      .gt('ends_at', nowIso)
-      .order('started_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(`Failed to fetch active session: ${error.message}`);
-    }
-    return mapSessionRow(data);
+    const [rows] = await db.query(
+      'SELECT * FROM sessions WHERE ended_early_at IS NULL AND ends_at > ? ORDER BY started_at DESC LIMIT 1',
+      [toMysqlDateTime(nowMs)]
+    );
+    return mapSessionRow(rows[0] || null);
   }
 
   async function getSessionById(id) {
     if (!id || typeof id !== 'string') {
       return null;
     }
-    const { data, error } = await supabase
-      .from('sessions')
-      .select('*')
-      .eq('id', id)
-      .maybeSingle();
-
-    if (error) {
-      throw new Error(`Failed to fetch session: ${error.message}`);
-    }
-    return mapSessionRow(data);
+    const [rows] = await db.query('SELECT * FROM sessions WHERE id = ? LIMIT 1', [id]);
+    return mapSessionRow(rows[0] || null);
   }
 
   async function startSession({ minutes = ALWAYS_OPEN_MINUTES, lat, lng, radius }) {
@@ -84,28 +68,17 @@ function createSessionStore(supabase) {
     const durationMs =
       minutes === ALWAYS_OPEN_MINUTES ? ALWAYS_OPEN_MS : minutes * 60 * 1000;
 
-    const row = {
-      id: crypto.randomBytes(12).toString('hex'),
-      secret: crypto.randomBytes(32).toString('hex'),
-      started_at: new Date(nowMs).toISOString(),
-      ends_at: new Date(nowMs + durationMs).toISOString(),
-      minutes,
-      lat,
-      lng,
-      radius,
-      ended_early_at: null
-    };
+    const id = crypto.randomBytes(12).toString('hex');
+    const secret = crypto.randomBytes(32).toString('hex');
+    const startedAtSql = toMysqlDateTime(nowMs);
+    const endsAtSql = toMysqlDateTime(nowMs + durationMs);
 
-    const { data, error } = await supabase
-      .from('sessions')
-      .insert(row)
-      .select('*')
-      .single();
+    await db.query(
+      'INSERT INTO sessions (id, secret, started_at, ends_at, minutes, lat, lng, radius, ended_early_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      [id, secret, startedAtSql, endsAtSql, minutes, lat, lng, radius]
+    );
 
-    if (error) {
-      throw new Error(`Failed to start session: ${error.message}`);
-    }
-    return mapSessionRow(data);
+    return getSessionById(id);
   }
 
   /**
@@ -116,20 +89,11 @@ function createSessionStore(supabase) {
     if (existing) {
       const remainingMs = Date.parse(existing.endsAt) - nowMs;
       if (remainingMs < ONE_YEAR_MS) {
-        const { data, error } = await supabase
-          .from('sessions')
-          .update({
-            ends_at: new Date(nowMs + ALWAYS_OPEN_MS).toISOString(),
-            minutes: ALWAYS_OPEN_MINUTES
-          })
-          .eq('id', existing.id)
-          .select('*')
-          .single();
-
-        if (error) {
-          throw new Error(`Failed to extend session: ${error.message}`);
-        }
-        return mapSessionRow(data);
+        await db.query(
+          'UPDATE sessions SET ends_at = ?, minutes = ? WHERE id = ?',
+          [toMysqlDateTime(nowMs + ALWAYS_OPEN_MS), ALWAYS_OPEN_MINUTES, existing.id]
+        );
+        return getSessionById(existing.id);
       }
       return existing;
     }
@@ -144,16 +108,10 @@ function createSessionStore(supabase) {
       !Number.isFinite(effectiveLat) ||
       !Number.isFinite(effectiveLng)
     ) {
-      const { data: lastRow, error: lastErr } = await supabase
-        .from('sessions')
-        .select('*')
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (lastErr) {
-        throw new Error(`Failed to fetch previous session: ${lastErr.message}`);
-      }
+      const [lastRows] = await db.query(
+        'SELECT * FROM sessions ORDER BY started_at DESC LIMIT 1'
+      );
+      const lastRow = lastRows[0];
       if (!lastRow) {
         return null;
       }
@@ -181,24 +139,11 @@ function createSessionStore(supabase) {
   async function upsertAlwaysOpenSettings({ lat, lng, radius }, nowMs = Date.now()) {
     const existing = await getActiveSession(nowMs);
     if (existing) {
-      const { data, error } = await supabase
-        .from('sessions')
-        .update({
-          lat,
-          lng,
-          radius,
-          ends_at: new Date(nowMs + ALWAYS_OPEN_MS).toISOString(),
-          minutes: ALWAYS_OPEN_MINUTES
-        })
-        .is('ended_early_at', null)
-        .select('*');
-
-      if (error) {
-        throw new Error(`Failed to update settings: ${error.message}`);
-      }
-      const rows = Array.isArray(data) ? data : [data];
-      const updated = rows.find((r) => r && r.id === existing.id) || rows[0];
-      return mapSessionRow(updated);
+      await db.query(
+        'UPDATE sessions SET lat = ?, lng = ?, radius = ?, ends_at = ?, minutes = ? WHERE ended_early_at IS NULL',
+        [lat, lng, radius, toMysqlDateTime(nowMs + ALWAYS_OPEN_MS), ALWAYS_OPEN_MINUTES]
+      );
+      return getSessionById(existing.id);
     }
 
     return startSession({
@@ -220,18 +165,11 @@ function createSessionStore(supabase) {
       return existing;
     }
 
-    const endedAt = new Date().toISOString();
-    const { data, error } = await supabase
-      .from('sessions')
-      .update({ ended_early_at: endedAt })
-      .eq('id', id)
-      .select('*')
-      .single();
-
-    if (error) {
-      throw new Error(`Failed to end session: ${error.message}`);
-    }
-    return mapSessionRow(data);
+    await db.query('UPDATE sessions SET ended_early_at = ? WHERE id = ?', [
+      toMysqlDateTime(Date.now()),
+      id
+    ]);
+    return getSessionById(id);
   }
 
   return {

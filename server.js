@@ -2,7 +2,7 @@
 
 const express = require('express');
 const { loadConfig } = require('./src/config');
-const { createSupabaseClient } = require('./src/supabase');
+const { createDbPool, ensureSchema } = require('./src/db');
 const { createSessionStore } = require('./src/sessions');
 const { createAttendanceStore } = require('./src/attendance');
 const { createHolidayStore } = require('./src/holidays');
@@ -11,17 +11,25 @@ const { createApp } = require('./src/routes');
 
 function buildApp() {
   const config = loadConfig();
-  const supabase = createSupabaseClient(config);
-  const sessionStore = createSessionStore(supabase);
-  const attendanceStore = createAttendanceStore(supabase, config.timezone);
-  const holidayStore = createHolidayStore(supabase);
-  const employeeStore = createEmployeeStore(supabase);
-  const app = createApp(config, { sessionStore, attendanceStore, holidayStore, employeeStore });
-  return { app, config, sessionStore, attendanceStore, holidayStore, employeeStore };
+  const db = createDbPool(config);
+  const sessionStore = createSessionStore(db);
+  const attendanceStore = createAttendanceStore(db, config.timezone);
+  const holidayStore = createHolidayStore(db);
+  const employeeStore = createEmployeeStore(db);
+  const app = createApp(config, {
+    db,
+    sessionStore,
+    attendanceStore,
+    holidayStore,
+    employeeStore
+  });
+  return { app, config, db, sessionStore, attendanceStore, holidayStore, employeeStore };
 }
 
 async function startServer() {
-  const { app, config, sessionStore, attendanceStore, holidayStore, employeeStore } = buildApp();
+  const { app, config, db, sessionStore, attendanceStore, holidayStore, employeeStore } =
+    buildApp();
+  await ensureSchema(db);
   await Promise.all([
     sessionStore.init(),
     attendanceStore.init(),
@@ -33,7 +41,7 @@ async function startServer() {
     console.log(`QR Attendance System listening on port ${config.port}`);
   });
 
-  return { app, server, config, sessionStore, attendanceStore, holidayStore, employeeStore };
+  return { app, server, config, db, sessionStore, attendanceStore, holidayStore, employeeStore };
 }
 
 let exportedApp = null;
@@ -44,7 +52,7 @@ if (require.main === module) {
     process.exit(1);
   });
 } else {
-  // Export the Express app instance for Vercel's Express runtime
+  // Export Express app for Passenger / cPanel Node.js hosts
   try {
     exportedApp = buildApp().app;
   } catch (err) {

@@ -7,6 +7,7 @@ const rateLimit = require('express-rate-limit');
 const QRCode = require('qrcode');
 
 const { isValidCoords, haversineDistanceMeters } = require('./geo');
+const { ensureSchema } = require('./db');
 const {
   getSlot,
   generateQrToken,
@@ -89,7 +90,7 @@ async function validateSessionAndToken(sessionStore, config, sessionId, token) {
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { sessionStore, holidayStore, employeeStore } = services;
+  const { db, sessionStore, holidayStore, employeeStore } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -118,6 +119,36 @@ function createApp(config, services, options = {}) {
   const qrLimiter = createLimiter(60, 60 * 1000, enableRateLimit);
   const attendanceLimiter = createLimiter(20, 60 * 1000, enableRateLimit);
   const loginLimiter = createLimiter(5, 60 * 1000, enableRateLimit);
+
+  // Public: GET /api/health
+  app.get('/api/health', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      if (db) {
+        await ensureSchema(db);
+        await db.query('SELECT 1');
+      }
+      return res.json({
+        ok: true,
+        db: db ? 'ok' : 'unconfigured',
+        companyName: config.companyName
+      });
+    } catch (err) {
+      console.error('Health check failed:', err.message);
+      return res.status(503).json({ ok: false, error: 'Database unavailable' });
+    }
+  });
+
+  if (db) {
+    app.use('/api', async (_req, _res, next) => {
+      try {
+        await ensureSchema(db);
+        return next();
+      } catch (err) {
+        return next(err);
+      }
+    });
+  }
 
   // Public: GET /api/qr
   app.get('/api/qr', qrLimiter, async (req, res, next) => {

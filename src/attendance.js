@@ -1,5 +1,6 @@
 'use strict';
 
+const { ensureSchema, withTransaction } = require('./db');
 const {
   sanitizeForExcel,
   normalizeEmployeeKey,
@@ -26,9 +27,16 @@ function getNextRequiredPunchType(markedTypes) {
 
 const normalizeName = normalizeEmployeeKey;
 
+function normalizeDateString(value) {
+  if (value instanceof Date) {
+    return value.toISOString().slice(0, 10);
+  }
+  return String(value).slice(0, 10);
+}
+
 function mapAttendanceRow(row) {
   return {
-    date: String(row.attendance_date),
+    date: normalizeDateString(row.attendance_date),
     time: String(row.attendance_time),
     punchType: String(row.punch_type || 'in-time'),
     name: String(row.name),
@@ -42,12 +50,12 @@ function mapAttendanceRow(row) {
 }
 
 /**
- * Create an attendance store backed by the Supabase `attendance` table.
- * Enforces each punch_type once per device per day (up to maxDaily = 4 per day).
+ * Create an attendance store backed by the MySQL `attendance` table.
+ * Enforces sequential punch order and daily device/employee uniqueness atomically.
  */
-function createAttendanceStore(supabase, timezone) {
+function createAttendanceStore(db, timezone) {
   async function init() {
-    // Schema is managed via supabase/schema.sql
+    await ensureSchema(db);
   }
 
   async function appendAttendanceIfAllowed(entry) {
@@ -58,25 +66,119 @@ function createAttendanceStore(supabase, timezone) {
     const normalizedEntryName = normalizeName(entry.name);
     const maxDaily =
       typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
-
-    const { data: existingRows, error: countError } = await supabase
-      .from('attendance')
-      .select('id, device_id, punch_type, name')
-      .eq('attendance_date', date);
-
-    if (countError) {
-      throw new Error(`Failed to check daily attendance count: ${countError.message}`);
-    }
-
-    const allToday = Array.isArray(existingRows) ? existingRows : [];
     const cookieTypes = Array.isArray(entry.cookieTypes) ? entry.cookieTypes : [];
-    const rowsForDevice = allToday.filter((r) => r.device_id === deviceId);
-    const combinedDeviceTypes = PUNCH_SEQUENCE.filter(
-      (t) => cookieTypes.includes(t) || rowsForDevice.some((r) => r.punch_type === t)
-    );
-    const expectedForDevice = getNextRequiredPunchType(combinedDeviceTypes);
 
-    function reject(extra) {
+    return withTransaction(db, async (conn) => {
+      const [existingRows] = await conn.query(
+        'SELECT id, device_id, punch_type, name, name_key FROM attendance WHERE attendance_date = ? FOR UPDATE',
+        [date]
+      );
+
+      const allToday = Array.isArray(existingRows) ? existingRows : [];
+      const rowsForDevice = allToday.filter((r) => r.device_id === deviceId);
+      const combinedDeviceTypes = PUNCH_SEQUENCE.filter(
+        (t) => cookieTypes.includes(t) || rowsForDevice.some((r) => r.punch_type === t)
+      );
+      const expectedForDevice = getNextRequiredPunchType(combinedDeviceTypes);
+
+      function reject(extra) {
+        return {
+          limitReached: false,
+          duplicateType: false,
+          duplicateName: false,
+          limitReachedForName: false,
+          outOfSequence: false,
+          outOfSequenceForName: false,
+          date,
+          punchType,
+          ...extra
+        };
+      }
+
+      if (combinedDeviceTypes.includes(punchType)) {
+        return reject({ duplicateType: true, expectedType: expectedForDevice });
+      }
+      if (combinedDeviceTypes.length >= maxDaily) {
+        return reject({ limitReached: true, expectedType: null });
+      }
+
+      const rowsForName = allToday.filter(
+        (r) => (r.name_key || normalizeName(r.name)) === normalizedEntryName
+      );
+      const nameTypes = rowsForName.map((r) => r.punch_type);
+      const expectedForName = getNextRequiredPunchType(nameTypes);
+      if (nameTypes.includes(punchType)) {
+        return reject({
+          duplicateName: true,
+          name: entry.name,
+          expectedType: expectedForName
+        });
+      }
+      if (rowsForName.length >= maxDaily) {
+        return reject({
+          limitReachedForName: true,
+          name: entry.name,
+          expectedType: null
+        });
+      }
+      if (expectedForName && punchType !== expectedForName) {
+        return reject({
+          outOfSequenceForName: true,
+          expectedType: expectedForName,
+          recordedTypes: PUNCH_SEQUENCE.filter((t) => nameTypes.includes(t)),
+          name: entry.name
+        });
+      }
+
+      const sanitizedName = sanitizeForExcel(entry.name);
+      const lat = Number(entry.lat.toFixed(6));
+      const lng = Number(entry.lng.toFixed(6));
+      const distanceM = Math.round(entry.distanceMeters);
+      const accuracyM = Math.round(entry.accuracy);
+      const sessionId = String(entry.sessionId);
+
+      let insertResult;
+      try {
+        [insertResult] = await conn.query(
+          `INSERT INTO attendance
+            (attendance_date, attendance_time, punch_type, name, name_key, latitude, longitude, distance_m, accuracy_m, device_id, session_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            date,
+            time,
+            punchType,
+            sanitizedName,
+            normalizedEntryName,
+            lat,
+            lng,
+            distanceM,
+            accuracyM,
+            deviceId,
+            sessionId
+          ]
+        );
+      } catch (err) {
+        if (err && (err.code === 'ER_DUP_ENTRY' || err.errno === 1062)) {
+          if (/uniq_attendance_name_punch_day/i.test(err.message || '')) {
+            return reject({
+              duplicateName: true,
+              name: entry.name,
+              expectedType: expectedForName
+            });
+          }
+          return reject({ duplicateType: true, expectedType: expectedForDevice });
+        }
+        throw err;
+      }
+
+      const [insertedRows] = await conn.query(
+        'SELECT * FROM attendance WHERE id = ? LIMIT 1',
+        [insertResult.insertId]
+      );
+      const recordedTypes = PUNCH_SEQUENCE.filter(
+        (t) => combinedDeviceTypes.includes(t) || t === punchType
+      );
+
       return {
         limitReached: false,
         duplicateType: false,
@@ -84,87 +186,10 @@ function createAttendanceStore(supabase, timezone) {
         limitReachedForName: false,
         outOfSequence: false,
         outOfSequenceForName: false,
-        date,
-        punchType,
-        ...extra
+        recordedTypes,
+        row: mapAttendanceRow(insertedRows[0])
       };
-    }
-
-    if (combinedDeviceTypes.includes(punchType)) {
-      return reject({ duplicateType: true, expectedType: expectedForDevice });
-    }
-    if (combinedDeviceTypes.length >= maxDaily) {
-      return reject({ limitReached: true, expectedType: null });
-    }
-
-    const rowsForName = allToday.filter((r) => normalizeName(r.name) === normalizedEntryName);
-    const nameTypes = rowsForName.map((r) => r.punch_type);
-    const expectedForName = getNextRequiredPunchType(nameTypes);
-    if (nameTypes.includes(punchType)) {
-      return reject({
-        duplicateName: true,
-        name: entry.name,
-        expectedType: expectedForName
-      });
-    }
-    if (rowsForName.length >= maxDaily) {
-      return reject({
-        limitReachedForName: true,
-        name: entry.name,
-        expectedType: null
-      });
-    }
-    if (expectedForName && punchType !== expectedForName) {
-      return reject({
-        outOfSequenceForName: true,
-        expectedType: expectedForName,
-        recordedTypes: PUNCH_SEQUENCE.filter((t) => nameTypes.includes(t)),
-        name: entry.name
-      });
-    }
-
-    const payload = {
-      attendance_date: date,
-      attendance_time: time,
-      punch_type: punchType,
-      name: sanitizeForExcel(entry.name),
-      latitude: Number(entry.lat.toFixed(6)),
-      longitude: Number(entry.lng.toFixed(6)),
-      distance_m: Math.round(entry.distanceMeters),
-      accuracy_m: Math.round(entry.accuracy),
-      device_id: deviceId,
-      session_id: String(entry.sessionId)
-    };
-
-    const { data, error } = await supabase
-      .from('attendance')
-      .insert(payload)
-      .select('*')
-      .single();
-
-    if (error) {
-      if (error.code === '23505') {
-        throw new Error(
-          'Database constraint attendance_unique_device_per_day is still active; run ALTER TABLE in supabase/schema.sql'
-        );
-      }
-      throw new Error(`Failed to record attendance: ${error.message}`);
-    }
-
-    const recordedTypes = PUNCH_SEQUENCE.filter(
-      (t) => combinedDeviceTypes.includes(t) || t === punchType
-    );
-
-    return {
-      limitReached: false,
-      duplicateType: false,
-      duplicateName: false,
-      limitReachedForName: false,
-      outOfSequence: false,
-      outOfSequenceForName: false,
-      recordedTypes,
-      row: mapAttendanceRow(data)
-    };
+    });
   }
 
   async function getDevicePunchTypes(deviceId, date) {
@@ -172,40 +197,37 @@ function createAttendanceStore(supabase, timezone) {
       return [];
     }
     const targetDate = date || formatInTimezone(new Date(), timezone).date;
-    const { data, error } = await supabase
-      .from('attendance')
-      .select('punch_type')
-      .eq('attendance_date', targetDate)
-      .eq('device_id', String(deviceId));
-
-    if (error) {
-      throw new Error(`Failed to fetch device attendance status: ${error.message}`);
-    }
-    const set = new Set((data || []).map((r) => r.punch_type));
+    const [rows] = await db.query(
+      'SELECT punch_type FROM attendance WHERE attendance_date = ? AND device_id = ?',
+      [targetDate, String(deviceId)]
+    );
+    const set = new Set((rows || []).map((r) => r.punch_type));
     return PUNCH_SEQUENCE.filter((type) => set.has(type));
   }
 
   async function getRows({ date, month, punchType } = {}) {
-    let query = supabase
-      .from('attendance')
-      .select('*')
-      .order('id', { ascending: true });
+    const conditions = [];
+    const params = [];
 
     if (date) {
-      query = query.eq('attendance_date', date);
+      conditions.push('attendance_date = ?');
+      params.push(date);
     } else if (month) {
       const { startDate, endDate } = getMonthRange(month);
-      query = query.gte('attendance_date', startDate).lte('attendance_date', endDate);
+      conditions.push('attendance_date >= ? AND attendance_date <= ?');
+      params.push(startDate, endDate);
     }
     if (punchType) {
-      query = query.eq('punch_type', punchType);
+      conditions.push('punch_type = ?');
+      params.push(punchType);
     }
 
-    const { data, error } = await query;
-    if (error) {
-      throw new Error(`Failed to fetch attendance rows: ${error.message}`);
-    }
-    return (data || []).map(mapAttendanceRow);
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await db.query(
+      `SELECT * FROM attendance ${whereClause} ORDER BY id ASC`,
+      params
+    );
+    return (rows || []).map(mapAttendanceRow);
   }
 
   async function exportBuffer({ date, punchType } = {}) {

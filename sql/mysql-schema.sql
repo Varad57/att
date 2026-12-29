@@ -1,0 +1,46 @@
+-- MySQL 8 schema for QR Attendance System (also auto-applied at startup via src/db.js).
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id VARCHAR(64) PRIMARY KEY,
+  secret VARCHAR(128) NOT NULL,
+  started_at DATETIME(3) NOT NULL,
+  ends_at DATETIME(3) NOT NULL,
+  minutes INT NOT NULL,
+  lat DOUBLE NOT NULL,
+  lng DOUBLE NOT NULL,
+  radius DOUBLE NOT NULL,
+  ended_early_at DATETIME(3) NULL,
+  INDEX idx_sessions_active (ended_early_at, ends_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS attendance (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  attendance_date DATE NOT NULL,
+  attendance_time VARCHAR(12) NOT NULL,
+  punch_type VARCHAR(32) NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  name_key VARCHAR(100) NOT NULL,
+  latitude DOUBLE NOT NULL,
+  longitude DOUBLE NOT NULL,
+  distance_m INT NOT NULL,
+  accuracy_m INT NOT NULL,
+  device_id VARCHAR(120) NOT NULL,
+  session_id VARCHAR(64) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_attendance_session FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+  UNIQUE KEY uniq_attendance_device_punch_day (attendance_date, device_id, punch_type),
+  UNIQUE KEY uniq_attendance_name_punch_day (attendance_date, name_key, punch_type),
+  INDEX idx_attendance_date (attendance_date, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS holidays (
+  holiday_date DATE PRIMARY KEY,
+  label VARCHAR(100) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS allowed_employees (
+  name_key VARCHAR(100) PRIMARY KEY,
+  display_name VARCHAR(100) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
