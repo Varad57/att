@@ -24,7 +24,10 @@
     <!-- Dashboard View -->
     <section id="dashboard-view" class="hidden">
       <div class="header-bar">
-        <h1>Attendance Admin</h1>
+        <div>
+          <img id="admin-brand-logo" class="brand-logo brand-logo-left hidden" alt="Company Logo">
+          <h1 id="admin-brand-title" style="margin: 0;">Attendance Admin</h1>
+        </div>
         <div class="actions-row">
           <button id="copy-link-btn" type="button" class="btn btn-secondary">Copy employee link</button>
           <button id="logout-btn" type="button" class="btn btn-secondary">Logout</button>
@@ -57,6 +60,51 @@
             <button id="use-loc-btn" type="button" class="btn btn-secondary">Use my current location</button>
             <button id="save-settings-btn" type="submit" class="btn btn-primary">Save location</button>
           </div>
+        </form>
+      </section>
+
+      <!-- Branding & Shift Rules Card -->
+      <section class="card">
+        <h2>Branding &amp; Shift Rules</h2>
+        <p class="muted" style="margin-bottom: 10px;">
+          Customize client company branding, expected check-in time, lunch break window, and Full/Half day thresholds.
+        </p>
+        <form id="company-settings-form">
+          <div class="form-grid">
+            <div class="field">
+              <label for="cfg-company-name">Company Name</label>
+              <input id="cfg-company-name" type="text" minlength="2" maxlength="100" required>
+            </div>
+            <div class="field">
+              <label for="cfg-logo-url">Logo URL (optional https/http)</label>
+              <input id="cfg-logo-url" type="url" maxlength="500" placeholder="https://example.com/logo.png">
+            </div>
+            <div class="field">
+              <label for="cfg-in-time">Expected In Time</label>
+              <input id="cfg-in-time" type="time" required>
+            </div>
+            <div class="field">
+              <label for="cfg-lunch-min">Min Lunch Window (min)</label>
+              <input id="cfg-lunch-min" type="number" min="0" max="240" step="1" required>
+            </div>
+            <div class="field">
+              <label for="cfg-shift-min">Standard Shift (min)</label>
+              <input id="cfg-shift-min" type="number" min="60" max="1440" step="1" required>
+            </div>
+            <div class="field">
+              <label for="cfg-full-min">Full Day Min (min)</label>
+              <input id="cfg-full-min" type="number" min="60" max="1440" step="1" required>
+            </div>
+            <div class="field">
+              <label for="cfg-half-min">Half Day Min (min)</label>
+              <input id="cfg-half-min" type="number" min="30" max="1439" step="1" required>
+            </div>
+            <div class="field">
+              <label for="cfg-half-max">Half Day Max (min)</label>
+              <input id="cfg-half-max" type="number" min="30" max="1439" step="1" required>
+            </div>
+          </div>
+          <button id="save-company-btn" type="submit" class="btn btn-primary">Save Branding &amp; Shift Rules</button>
         </form>
       </section>
 
@@ -166,8 +214,8 @@
         </div>
 
         <h3 style="font-size: 1rem; margin-bottom: 8px;">Employee Monthly Working Summary</h3>
-        <p class="muted" style="margin-bottom: 8px;">
-          Expected In Time: 10:00 AM | Lunch min window: 1 hr | &ge; 7.5 hrs (7h 30m+) = 1 day, 4 to 5 hrs = 0.5 half-day.
+        <p id="shift-rules-caption" class="muted" style="margin-bottom: 8px;">
+          Expected In Time: 10:00 | Lunch min window: 60 min | &ge; 450 min (7.5h) = 1 day, 240–300 min (4–5h) = 0.5 half-day.
         </p>
         <div class="table-wrap">
           <table>
@@ -255,6 +303,56 @@
           </table>
         </div>
       </section>
+
+      <!-- Change Admin Password Card -->
+      <section class="card">
+        <h2>Admin Password</h2>
+        <p class="muted" style="margin-bottom: 10px;">
+          Change the dashboard password stored securely as a salted scrypt hash in MySQL.
+        </p>
+        <form id="password-form">
+          <div class="form-grid">
+            <div class="field">
+              <label for="cur-admin-pw">Current Password</label>
+              <input id="cur-admin-pw" type="password" autocomplete="current-password" required>
+            </div>
+            <div class="field">
+              <label for="new-admin-pw">New Password</label>
+              <input id="new-admin-pw" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+            </div>
+            <div class="field">
+              <label for="confirm-admin-pw">Confirm New Password</label>
+              <input id="confirm-admin-pw" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+            </div>
+          </div>
+          <button id="change-pw-btn" type="submit" class="btn btn-secondary">Change Password</button>
+        </form>
+      </section>
+
+      <!-- Recent Activity Audit Log Card -->
+      <section class="card">
+        <div class="header-bar">
+          <h2 style="margin: 0;">Recent Activity (Audit Log)</h2>
+          <button id="refresh-audit-btn" type="button" class="btn btn-secondary">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>IP</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody">
+              <tr>
+                <td colspan="4" class="muted">No recent activity logged yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </section>
   </main>
 
@@ -307,6 +405,29 @@
       const addEmployeesBtn = document.getElementById('add-employees-btn');
       const employeesCountBadge = document.getElementById('employees-count-badge');
       const employeesTbody = document.getElementById('employees-tbody');
+
+      const adminBrandLogo = document.getElementById('admin-brand-logo');
+      const adminBrandTitle = document.getElementById('admin-brand-title');
+      const shiftRulesCaption = document.getElementById('shift-rules-caption');
+      const companySettingsForm = document.getElementById('company-settings-form');
+      const cfgCompanyName = document.getElementById('cfg-company-name');
+      const cfgLogoUrl = document.getElementById('cfg-logo-url');
+      const cfgInTime = document.getElementById('cfg-in-time');
+      const cfgLunchMin = document.getElementById('cfg-lunch-min');
+      const cfgShiftMin = document.getElementById('cfg-shift-min');
+      const cfgFullMin = document.getElementById('cfg-full-min');
+      const cfgHalfMin = document.getElementById('cfg-half-min');
+      const cfgHalfMax = document.getElementById('cfg-half-max');
+      const saveCompanyBtn = document.getElementById('save-company-btn');
+
+      const passwordForm = document.getElementById('password-form');
+      const curAdminPw = document.getElementById('cur-admin-pw');
+      const newAdminPw = document.getElementById('new-admin-pw');
+      const confirmAdminPw = document.getElementById('confirm-admin-pw');
+      const changePwBtn = document.getElementById('change-pw-btn');
+
+      const auditTbody = document.getElementById('audit-tbody');
+      const refreshAuditBtn = document.getElementById('refresh-audit-btn');
 
       const DEFAULT_EMPLOYEE_LINK = new URL('./', window.location.href).href;
       let todayDate = '';
@@ -504,6 +625,9 @@
         if (!holidayMonthInput.value && todayDate) {
           holidayMonthInput.value = todayDate.slice(0, 7);
         }
+        if (data.settings) {
+          applyCompanySettings(data.settings);
+        }
 
         loginView.classList.add('hidden');
         dashboardView.classList.remove('hidden');
@@ -512,7 +636,8 @@
           refreshQr(),
           refreshAttendance(),
           refreshMonthlyReport(),
-          refreshEmployees()
+          refreshEmployees(),
+          refreshAuditLogs()
         ]);
         startPolling();
         return true;
@@ -975,6 +1100,161 @@
           addEmployeesBtn.disabled = false;
         }
       });
+
+      function applyCompanySettings(s) {
+        if (!s) return;
+        cfgCompanyName.value = s.companyName || 'Daily Attendance';
+        cfgLogoUrl.value = s.logoUrl || '';
+        cfgInTime.value = s.expectedInTime || '10:00';
+        cfgLunchMin.value = s.lunchMinWindowMinutes ?? 60;
+        cfgShiftMin.value = s.standardShiftMinutes ?? 480;
+        cfgFullMin.value = s.fullDayMinMinutes ?? 450;
+        cfgHalfMin.value = s.halfDayMinMinutes ?? 240;
+        cfgHalfMax.value = s.halfDayMaxMinutes ?? 300;
+
+        adminBrandTitle.textContent = (s.companyName || 'Attendance') + ' — Admin';
+        document.title = (s.companyName || 'Attendance') + ' Admin';
+        if (s.logoUrl) {
+          adminBrandLogo.src = s.logoUrl;
+          adminBrandLogo.classList.remove('hidden');
+        } else {
+          adminBrandLogo.classList.add('hidden');
+          adminBrandLogo.removeAttribute('src');
+        }
+
+        const fullHrs = Number(((s.fullDayMinMinutes || 450) / 60).toFixed(2));
+        const halfMinHrs = Number(((s.halfDayMinMinutes || 240) / 60).toFixed(2));
+        const halfMaxHrs = Number(((s.halfDayMaxMinutes || 300) / 60).toFixed(2));
+        shiftRulesCaption.textContent =
+          'Expected In Time: ' +
+          s.expectedInTime +
+          ' | Lunch min window: ' +
+          s.lunchMinWindowMinutes +
+          ' min | >= ' +
+          fullHrs +
+          ' hrs = 1 day, ' +
+          halfMinHrs +
+          ' to ' +
+          halfMaxHrs +
+          ' hrs = 0.5 half-day.';
+      }
+
+      adminBrandLogo.addEventListener('error', () => {
+        adminBrandLogo.classList.add('hidden');
+      });
+
+      function renderAuditLogs(logs) {
+        auditTbody.innerHTML = '';
+        if (!logs || logs.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 4;
+          td.className = 'muted';
+          td.textContent = 'No recent activity logged yet.';
+          tr.appendChild(td);
+          auditTbody.appendChild(tr);
+          return;
+        }
+        for (const entry of logs) {
+          const tr = document.createElement('tr');
+          const tsText = entry.createdAt
+            ? new Date(entry.createdAt).toLocaleString()
+            : '';
+          for (const text of [tsText, entry.action, entry.details, entry.ipAddress || '-']) {
+            const td = document.createElement('td');
+            td.textContent = text;
+            tr.appendChild(td);
+          }
+          auditTbody.appendChild(tr);
+        }
+      }
+
+      async function refreshAuditLogs() {
+        try {
+          const res = await fetch('api/admin/audit?limit=30', { cache: 'no-store' });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          const data = await res.json();
+          renderAuditLogs(data.logs || []);
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      companySettingsForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showDashError('');
+        showDashSuccess('');
+        saveCompanyBtn.disabled = true;
+        try {
+          const res = await fetch('api/admin/company-settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              companyName: cfgCompanyName.value.trim(),
+              logoUrl: cfgLogoUrl.value.trim(),
+              expectedInTime: cfgInTime.value.trim(),
+              lunchMinWindowMinutes: Number(cfgLunchMin.value),
+              standardShiftMinutes: Number(cfgShiftMin.value),
+              fullDayMinMinutes: Number(cfgFullMin.value),
+              halfDayMinMinutes: Number(cfgHalfMin.value),
+              halfDayMaxMinutes: Number(cfgHalfMax.value)
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not save branding & shift rules');
+            return;
+          }
+          applyCompanySettings(data.settings);
+          showDashSuccess('Branding and shift rules updated.');
+          await Promise.all([refreshMonthlyReport(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while saving branding & shift rules');
+        } finally {
+          saveCompanyBtn.disabled = false;
+        }
+      });
+
+      passwordForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showDashError('');
+        showDashSuccess('');
+        if (newAdminPw.value !== confirmAdminPw.value) {
+          showDashError('New password and confirm password do not match.');
+          return;
+        }
+        changePwBtn.disabled = true;
+        try {
+          const res = await fetch('api/admin/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              currentPassword: curAdminPw.value,
+              newPassword: newAdminPw.value
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not change admin password');
+            return;
+          }
+          curAdminPw.value = '';
+          newAdminPw.value = '';
+          confirmAdminPw.value = '';
+          showDashSuccess('Admin password changed successfully.');
+          await refreshAuditLogs();
+        } catch (_err) {
+          showDashError('Network error while changing password');
+        } finally {
+          changePwBtn.disabled = false;
+        }
+      });
+
+      refreshAuditBtn.addEventListener('click', refreshAuditLogs);
 
       holidayMonthInput.addEventListener('change', () => {
         refreshMonthlyReport();

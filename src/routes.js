@@ -98,11 +98,37 @@ async function validateSessionAndToken(sessionStore, config, sessionId, token) {
   return { error: null, session };
 }
 
+async function getEffectiveSettings(settingsStore, config) {
+  if (settingsStore) {
+    return settingsStore.getSettings();
+  }
+  return {
+    companyName: config.companyName || 'Daily Attendance',
+    logoUrl: ''
+  };
+}
+
+async function recordAudit(auditStore, req, action, details) {
+  if (!auditStore) {
+    return;
+  }
+  try {
+    await auditStore.log({
+      action,
+      details,
+      actor: 'admin',
+      ip: req.ip || ''
+    });
+  } catch (err) {
+    console.error('Audit log error:', err.message);
+  }
+}
+
 /**
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { db, sessionStore, holidayStore, employeeStore } = services;
+  const { db, sessionStore, holidayStore, employeeStore, settingsStore, auditStore } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -117,7 +143,7 @@ function createApp(config, services, options = {}) {
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+      "default-src 'self'; img-src 'self' data: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
     );
     next();
   });
@@ -161,10 +187,11 @@ function createApp(config, services, options = {}) {
         await ensureSchema(db);
         await db.query('SELECT 1');
       }
+      const branding = await getEffectiveSettings(settingsStore, config);
       return res.json({
         ok: true,
         db: db ? 'ok' : 'unconfigured',
-        companyName: config.companyName
+        companyName: branding.companyName
       });
     } catch (err) {
       console.error('Health check failed:', err.message);
@@ -188,6 +215,7 @@ function createApp(config, services, options = {}) {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const nowMs = Date.now();
+      const branding = await getEffectiveSettings(settingsStore, config);
       const session = await sessionStore.ensureActiveSession(
         {
           lat: config.companyLat,
@@ -197,7 +225,11 @@ function createApp(config, services, options = {}) {
         nowMs
       );
       if (!session) {
-        return res.json({ open: false });
+        return res.json({
+          open: false,
+          companyName: branding.companyName,
+          logoUrl: branding.logoUrl
+        });
       }
 
       const nowSeconds = Math.floor(nowMs / 1000);
@@ -217,6 +249,8 @@ function createApp(config, services, options = {}) {
         open: true,
         alwaysOpen: true,
         staticQr: config.qrStatic,
+        companyName: branding.companyName,
+        logoUrl: branding.logoUrl,
         qrDataUrl,
         secondsLeft,
         sessionEndsAt: session.endsAt
@@ -253,8 +287,12 @@ function createApp(config, services, options = {}) {
           ? null
           : getNextRequiredPunchType(markedTypes);
 
+      const branding = await getEffectiveSettings(settingsStore, config);
+
       return res.json({
         ok: true,
+        companyName: branding.companyName,
+        logoUrl: branding.logoUrl,
         sequence: PUNCH_SEQUENCE,
         markedTypes,
         nextType
@@ -433,14 +471,30 @@ function createApp(config, services, options = {}) {
   });
 
   // Admin auth
-  app.post('/api/admin/login', loginLimiter, (req, res) => {
-    const { password } = req.body || {};
-    if (!verifyAdminPassword(password, config.adminPassword)) {
-      return res.status(401).json({ error: 'Invalid password' });
+  app.post('/api/admin/login', loginLimiter, async (req, res, next) => {
+    try {
+      const { password } = req.body || {};
+      let ok = false;
+      let passwordTag = '';
+      if (settingsStore) {
+        const authResult = await settingsStore.verifyAdminPassword(password);
+        ok = authResult.ok;
+        passwordTag = authResult.passwordTag;
+      } else {
+        ok = verifyAdminPassword(password, config.adminPassword);
+      }
+
+      if (!ok) {
+        await recordAudit(auditStore, req, 'admin.login_failed', 'Invalid admin login attempt');
+        return res.status(401).json({ error: 'Invalid password' });
+      }
+      const token = issueAdminToken(config.appSecret, Date.now(), passwordTag);
+      res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(undefined, Boolean(req.secure)));
+      await recordAudit(auditStore, req, 'admin.login', 'Admin signed in');
+      return res.json({ ok: true });
+    } catch (err) {
+      return next(err);
     }
-    const token = issueAdminToken(config.appSecret);
-    res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(undefined, Boolean(req.secure)));
-    return res.json({ ok: true });
   });
 
   app.post('/api/admin/logout', (req, res) => {
@@ -448,17 +502,20 @@ function createApp(config, services, options = {}) {
     return res.json({ ok: true });
   });
 
-  const adminAuth = requireAdmin(config);
+  const adminAuth = requireAdmin(config, settingsStore);
 
   // Admin: current state helper for dashboard refresh
   app.get('/api/admin/session', adminAuth, async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const active = await sessionStore.ensureActiveSession({
-        lat: config.companyLat,
-        lng: config.companyLng,
-        radius: config.radiusMeters
-      });
+      const [active, settings] = await Promise.all([
+        sessionStore.ensureActiveSession({
+          lat: config.companyLat,
+          lng: config.companyLng,
+          radius: config.radiusMeters
+        }),
+        getEffectiveSettings(settingsStore, config)
+      ]);
       return res.json({
         activeSession: active
           ? {
@@ -475,6 +532,7 @@ function createApp(config, services, options = {}) {
           lng: config.companyLng,
           radius: config.radiusMeters
         },
+        settings,
         publicBaseUrl: config.publicBaseUrl || '',
         today: getTodayDateString(config.timezone)
       });
@@ -499,6 +557,12 @@ function createApp(config, services, options = {}) {
       }
 
       const session = await sessionStore.upsertAlwaysOpenSettings({ lat, lng, radius });
+      await recordAudit(
+        auditStore,
+        req,
+        'settings.location',
+        `Updated geofence to ${session.lat.toFixed(6)}, ${session.lng.toFixed(6)} within ${session.radius} m`
+      );
       return res.json({
         ok: true,
         session: {
@@ -512,6 +576,75 @@ function createApp(config, services, options = {}) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });
       }
+      return next(err);
+    }
+  });
+
+  // Admin: shift rules and white-label company branding
+  app.get('/api/admin/company-settings', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!settingsStore) {
+        return res.status(500).json({ error: 'Settings store not configured' });
+      }
+      const settings = await settingsStore.getSettings();
+      return res.json({ settings });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.put('/api/admin/company-settings', adminAuth, async (req, res, next) => {
+    try {
+      if (!settingsStore) {
+        return res.status(500).json({ error: 'Settings store not configured' });
+      }
+      const settings = await settingsStore.updateSettings(req.body || {});
+      await recordAudit(
+        auditStore,
+        req,
+        'settings.shift_branding',
+        `Updated ${settings.companyName} (In: ${settings.expectedInTime}, Lunch: ${settings.lunchMinWindowMinutes}m, Full: ${settings.fullDayMinMinutes}m, Half: ${settings.halfDayMinMinutes}-${settings.halfDayMaxMinutes}m)`
+      );
+      return res.json({ ok: true, settings });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: change admin password
+  app.post('/api/admin/password', adminAuth, async (req, res, next) => {
+    try {
+      if (!settingsStore) {
+        return res.status(500).json({ error: 'Settings store not configured' });
+      }
+      const { currentPassword, newPassword } = req.body || {};
+      const result = await settingsStore.changeAdminPassword(currentPassword, newPassword);
+      const token = issueAdminToken(config.appSecret, Date.now(), result.passwordTag);
+      res.cookie(ADMIN_COOKIE_NAME, token, getCookieOptions(undefined, Boolean(req.secure)));
+      await recordAudit(auditStore, req, 'admin.password_changed', 'Admin password updated');
+      return res.json({ ok: true });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: audit logs
+  app.get('/api/admin/audit', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!auditStore) {
+        return res.json({ logs: [] });
+      }
+      const logs = await auditStore.listRecent(req.query.limit);
+      return res.json({ logs });
+    } catch (err) {
       return next(err);
     }
   });
@@ -604,11 +737,12 @@ function createApp(config, services, options = {}) {
       }
 
       const { monthStr, daysInMonth } = getMonthRange(month);
-      const [holidays, rows] = await Promise.all([
+      const [holidays, rows, rules] = await Promise.all([
         holidayStore.listByMonth(monthStr),
-        attendanceStore.getRows({ month: monthStr })
+        attendanceStore.getRows({ month: monthStr }),
+        settingsStore ? settingsStore.getSettings() : Promise.resolve(null)
       ]);
-      const summary = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays });
+      const summary = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules });
 
       return res.json({
         month: monthStr,
@@ -630,6 +764,7 @@ function createApp(config, services, options = {}) {
       }
       const { date, label } = req.body || {};
       const holiday = await holidayStore.addHoliday(date, label);
+      await recordAudit(auditStore, req, 'holiday.added', `${holiday.date} (${holiday.label})`);
       return res.status(201).json({ ok: true, holiday });
     } catch (err) {
       if (err.statusCode) {
@@ -653,6 +788,12 @@ function createApp(config, services, options = {}) {
         return res.status(400).json({ error: 'Invalid month format, expected YYYY-MM' });
       }
       const holidays = await holidayStore.markSundays(month);
+      await recordAudit(
+        auditStore,
+        req,
+        'holiday.sundays_marked',
+        `Marked ${holidays.length} Sundays for ${month}`
+      );
       return res.json({ ok: true, markedCount: holidays.length, holidays });
     } catch (err) {
       return next(err);
@@ -665,6 +806,7 @@ function createApp(config, services, options = {}) {
         return res.status(500).json({ error: 'Holiday store not configured' });
       }
       await holidayStore.removeHoliday(req.params.date);
+      await recordAudit(auditStore, req, 'holiday.removed', `Removed holiday ${req.params.date}`);
       return res.json({ ok: true });
     } catch (err) {
       if (err.statusCode) {
@@ -700,6 +842,12 @@ function createApp(config, services, options = {}) {
       const input = body.names !== undefined ? body.names : body.name;
       const added = await employeeStore.addEmployees(input);
       const employees = await employeeStore.listEmployees();
+      await recordAudit(
+        auditStore,
+        req,
+        'employee.added',
+        `Added ${added.map((e) => e.displayName).join(', ')}`
+      );
       return res.status(201).json({
         ok: true,
         added,
@@ -720,6 +868,7 @@ function createApp(config, services, options = {}) {
         return res.status(500).json({ error: 'Employee store not configured' });
       }
       const result = await employeeStore.removeEmployee(req.params.nameKey);
+      await recordAudit(auditStore, req, 'employee.removed', `Removed ${result.nameKey}`);
       return res.json({ ok: true, ...result });
     } catch (err) {
       if (err.statusCode) {
@@ -745,6 +894,7 @@ function createApp(config, services, options = {}) {
         return res.status(400).json({ error: 'Invalid attendance type filter' });
       }
 
+      const settings = await getEffectiveSettings(settingsStore, config);
       let buffer;
       let filename;
       if (month && !date) {
@@ -752,13 +902,17 @@ function createApp(config, services, options = {}) {
         buffer = await attendanceStore.exportMonthlyBuffer({
           month,
           holidays,
-          punchType: type || undefined
+          punchType: type || undefined,
+          rules: settings,
+          companyName: settings.companyName
         });
         filename = type ? `attendance-${month}-${type}.xlsx` : `attendance-${month}.xlsx`;
       } else {
         buffer = await attendanceStore.exportBuffer({
           date: date || undefined,
-          punchType: type || undefined
+          punchType: type || undefined,
+          rules: settings,
+          companyName: settings.companyName
         });
         filename = type
           ? `attendance-${date || 'all'}-${type}.xlsx`

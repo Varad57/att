@@ -135,6 +135,8 @@ p {
 .field input[type="number"],
 .field input[type="date"],
 .field input[type="month"],
+.field input[type="time"],
+.field input[type="url"],
 .field textarea,
 .field select {
   width: 100%;
@@ -475,4 +477,18 @@ th {
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-top: 2px;
+}
+
+.brand-logo {
+  display: block;
+  max-height: 48px;
+  max-width: 180px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto 10px;
+}
+
+.brand-logo-left {
+  margin: 0 0 8px;
 }

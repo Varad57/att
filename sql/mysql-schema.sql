@@ -44,3 +44,27 @@ CREATE TABLE IF NOT EXISTS allowed_employees (
   display_name VARCHAR(100) NOT NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS company_settings (
+  id TINYINT PRIMARY KEY,
+  company_name VARCHAR(120) NOT NULL,
+  logo_url VARCHAR(500) NOT NULL DEFAULT '',
+  expected_in_time VARCHAR(5) NOT NULL DEFAULT '10:00',
+  lunch_min_window_min INT NOT NULL DEFAULT 60,
+  standard_shift_min INT NOT NULL DEFAULT 480,
+  full_day_min_min INT NOT NULL DEFAULT 450,
+  half_day_min_min INT NOT NULL DEFAULT 240,
+  half_day_max_min INT NOT NULL DEFAULT 300,
+  admin_password_hash VARCHAR(255) NOT NULL DEFAULT '',
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  action VARCHAR(64) NOT NULL,
+  details VARCHAR(500) NOT NULL,
+  actor VARCHAR(64) NOT NULL DEFAULT 'admin',
+  ip_address VARCHAR(64) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_audit_created (created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

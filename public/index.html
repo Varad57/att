@@ -9,7 +9,8 @@
 <body>
   <main class="container container-narrow">
     <section class="card text-center">
-      <h1>Daily Attendance</h1>
+      <img id="brand-logo" class="brand-logo hidden" alt="Company Logo">
+      <h1 id="brand-title">Daily Attendance</h1>
 
       <div id="closed-state">
         <div class="alert alert-info">
@@ -55,7 +56,29 @@
       const openEl = document.getElementById('open-state');
       const qrImgEl = document.getElementById('qr-img');
       const countdownEl = document.getElementById('countdown');
+      const brandLogoEl = document.getElementById('brand-logo');
+      const brandTitleEl = document.getElementById('brand-title');
       const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
+
+      function applyBranding(companyName, logoUrl) {
+        if (companyName) {
+          brandTitleEl.textContent = companyName;
+          document.title = companyName + ' - Attendance QR';
+        }
+        if (logoUrl) {
+          if (brandLogoEl.getAttribute('src') !== logoUrl) {
+            brandLogoEl.src = logoUrl;
+          }
+          brandLogoEl.classList.remove('hidden');
+        } else {
+          brandLogoEl.classList.add('hidden');
+          brandLogoEl.removeAttribute('src');
+        }
+      }
+
+      brandLogoEl.addEventListener('error', () => {
+        brandLogoEl.classList.add('hidden');
+      });
 
       let sessionEndsAtMs = null;
       let isAlwaysOpen = false;
@@ -115,6 +138,7 @@
             return;
           }
           const data = await res.json();
+          applyBranding(data.companyName, data.logoUrl);
           if (!data.open) {
             showClosed();
             return;

@@ -28,6 +28,8 @@ const {
 } = require('../src/excel');
 const { getMonthRange, getSundaysInMonth } = require('../src/holidays');
 const { createEmployeeStore } = require('../src/employees');
+const { createSettingsStore } = require('../src/settings');
+const { createAuditStore } = require('../src/audit');
 const {
   PUNCH_SEQUENCE,
   getNextRequiredPunchType,
@@ -36,6 +38,8 @@ const {
 } = require('../src/attendance');
 const {
   DEVICE_COOKIE_NAME,
+  hashPassword,
+  verifyPasswordHash,
   issueDeviceDayToken,
   getDeviceDayCookieTypes
 } = require('../src/auth');
@@ -718,6 +722,124 @@ describe('monthly holidays and employee working summary', () => {
     const schemaCallsBefore = db.getSchemaRuns();
     assert.equal(schemaCallsBefore, 0);
     await Promise.all([ensureSchema(db), ensureSchema(db), empStore.init()]);
-    assert.equal(db.getSchemaRuns(), 4); // 4 CREATE TABLE statements run once
+    assert.equal(db.getSchemaRuns(), 6); // 6 CREATE TABLE statements run once
+  });
+});
+
+describe('Phase 2: configurable shift rules, branding, scrypt passwords, and audit logs', () => {
+  const testConfig = parseConfig({
+    ADMIN_PASSWORD: 'initial-admin-password',
+    APP_SECRET: 'my-very-long-random-secret',
+    DB_USER: 'attendance_user',
+    DB_PASSWORD: 'db-secret-password',
+    DB_NAME: 'attendance_db',
+    COMPANY_NAME: 'WebDreams Tech'
+  });
+
+  it('hashes and verifies admin passwords with scrypt and manages settings in DB', async () => {
+    const hash = hashPassword('StrongPass!23');
+    assert.match(hash, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/);
+    assert.equal(verifyPasswordHash('StrongPass!23', hash), true);
+    assert.equal(verifyPasswordHash('WrongPass!23', hash), false);
+
+    const { db } = createMockMysql();
+    const settingsStore = createSettingsStore(db, testConfig);
+    await settingsStore.init();
+
+    const initial = await settingsStore.getSettings();
+    assert.equal(initial.companyName, 'WebDreams Tech');
+    assert.equal(initial.expectedInTime, '10:00');
+    assert.equal(initial.fullDayMinMinutes, 450);
+
+    assert.equal((await settingsStore.verifyAdminPassword('initial-admin-password')).ok, true);
+    assert.equal((await settingsStore.verifyAdminPassword('wrong')).ok, false);
+
+    await assert.rejects(
+      () => settingsStore.changeAdminPassword('wrong', 'NewStrong123'),
+      (err) => err.statusCode === 401
+    );
+
+    const changed = await settingsStore.changeAdminPassword(
+      'initial-admin-password',
+      'NewStrongPass!99'
+    );
+    assert.equal(changed.ok, true);
+    assert.equal((await settingsStore.verifyAdminPassword('initial-admin-password')).ok, false);
+    assert.equal((await settingsStore.verifyAdminPassword('NewStrongPass!99')).ok, true);
+
+    await assert.rejects(
+      () => settingsStore.updateSettings({ halfDayMinMinutes: 300, halfDayMaxMinutes: 240 }),
+      (err) => err.statusCode === 400
+    );
+
+    const updated = await settingsStore.updateSettings({
+      companyName: 'Acme Robotics',
+      logoUrl: 'https://example.com/logo.png',
+      expectedInTime: '09:30',
+      lunchMinWindowMinutes: 30,
+      standardShiftMinutes: 480,
+      fullDayMinMinutes: 480,
+      halfDayMinMinutes: 240,
+      halfDayMaxMinutes: 300
+    });
+    assert.equal(updated.companyName, 'Acme Robotics');
+    assert.equal(updated.logoUrl, 'https://example.com/logo.png');
+    assert.equal(updated.expectedInTime, '09:30');
+    assert.equal(updated.lunchMinWindowMinutes, 30);
+  });
+
+  it('applies custom shift rules and branding to Monthly Summary and Excel workbooks', async () => {
+    const customRules = {
+      expectedInTime: '09:30',
+      lunchMinWindowMinutes: 30,
+      standardShiftMinutes: 480,
+      fullDayMinMinutes: 480,
+      halfDayMinMinutes: 240,
+      halfDayMaxMinutes: 300
+    };
+    const rows = [
+      // 09:45 in (15m late vs 09:30), 13:00-13:30 lunch (30m min window -> full 30m counted), 18:15 out
+      // worked = 195m + 285m = 480m (8.0h) -> Full Day (1)
+      { date: '2026-12-01', time: '09:45:00', punchType: 'in-time', name: 'Neha', latitude: 0, longitude: 0, distance: 5, accuracy: 5, deviceId: 'd1', sessionId: 's1' },
+      { date: '2026-12-01', time: '13:00:00', punchType: 'lunch-out-time', name: 'Neha', latitude: 0, longitude: 0, distance: 5, accuracy: 5, deviceId: 'd1', sessionId: 's1' },
+      { date: '2026-12-01', time: '13:30:00', punchType: 'lunch-in-time', name: 'Neha', latitude: 0, longitude: 0, distance: 5, accuracy: 5, deviceId: 'd1', sessionId: 's1' },
+      { date: '2026-12-01', time: '18:15:00', punchType: 'out-time', name: 'Neha', latitude: 0, longitude: 0, distance: 5, accuracy: 5, deviceId: 'd1', sessionId: 's1' }
+    ];
+
+    const summary = computeMonthlySummary({
+      monthStr: '2026-12',
+      daysInMonth: 31,
+      rows,
+      holidays: [],
+      rules: customRules
+    });
+    assert.equal(summary.employees[0].fullDays, 1);
+    assert.equal(summary.employees[0].totalLateMinutes, 15);
+    assert.equal(summary.employees[0].totalExtraLessMinutes, 0);
+
+    const buf = await exportMonthlyWorkbookToBuffer({
+      monthStr: '2026-12',
+      daysInMonth: 31,
+      rows,
+      holidays: [],
+      rules: customRules,
+      companyName: 'Acme Robotics'
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    assert.equal(wb.company, 'Acme Robotics');
+    assert.equal(wb.title, 'Acme Robotics Attendance Report');
+  });
+
+  it('records and returns admin audit logs in newest-first order', async () => {
+    const { db } = createMockMysql();
+    const auditStore = createAuditStore(db);
+    await auditStore.init();
+    await auditStore.log({ action: 'admin.login', details: 'Signed in', ip: '1.2.3.4' });
+    await auditStore.log({ action: 'employee.added', details: 'Added Ajay', ip: '1.2.3.4' });
+    const logs = await auditStore.listRecent(10);
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0].action, 'employee.added');
+    assert.equal(logs[1].action, 'admin.login');
   });
 });

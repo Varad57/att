@@ -10,6 +10,8 @@ const { createSessionStore } = require('../src/sessions');
 const { createAttendanceStore } = require('../src/attendance');
 const { createHolidayStore } = require('../src/holidays');
 const { createEmployeeStore } = require('../src/employees');
+const { createSettingsStore } = require('../src/settings');
+const { createAuditStore } = require('../src/audit');
 const { createApp } = require('../src/routes');
 const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
 const { createMockMysql } = require('./helpers/mockMysql');
@@ -37,6 +39,8 @@ function createTestContext(overrides = {}) {
   const attendanceStore = createAttendanceStore(db, config.timezone);
   const holidayStore = createHolidayStore(db);
   const employeeStore = createEmployeeStore(db);
+  const settingsStore = createSettingsStore(db, config);
+  const auditStore = createAuditStore(db);
 
   return {
     config,
@@ -45,16 +49,28 @@ function createTestContext(overrides = {}) {
     attendanceStore,
     holidayStore,
     employeeStore,
+    settingsStore,
+    auditStore,
     async start(appOptions = {}) {
       await Promise.all([
         sessionStore.init(),
         attendanceStore.init(),
         holidayStore.init(),
-        employeeStore.init()
+        employeeStore.init(),
+        settingsStore.init(),
+        auditStore.init()
       ]);
       const app = createApp(
         config,
-        { db, sessionStore, attendanceStore, holidayStore, employeeStore },
+        {
+          db,
+          sessionStore,
+          attendanceStore,
+          holidayStore,
+          employeeStore,
+          settingsStore,
+          auditStore
+        },
         appOptions
       );
       const server = http.createServer(app);
@@ -96,7 +112,11 @@ describe('QR and attendance API (MySQL-backed)', () => {
       const closedRes = await fetch(`${startedNoCoords.baseUrl}/api/qr`);
       assert.equal(closedRes.status, 200);
       assert.equal(closedRes.headers.get('cache-control'), 'no-store');
-      assert.deepEqual(await closedRes.json(), { open: false });
+      assert.deepEqual(await closedRes.json(), {
+        open: false,
+        companyName: 'Test Corp',
+        logoUrl: ''
+      });
     } finally {
       await new Promise((resolve) => startedNoCoords.server.close(resolve));
     }
@@ -1167,5 +1187,70 @@ describe('QR and attendance API (MySQL-backed)', () => {
     } finally {
       await new Promise((resolve) => subServer.close(resolve));
     }
+  });
+
+  it('supports company branding, configurable shift rules, admin password change, and audit logs', async () => {
+    const { cookie: oldCookie } = await loginAdmin(baseUrl);
+
+    const updateRes = await fetch(`${baseUrl}/api/admin/company-settings`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: oldCookie },
+      body: JSON.stringify({
+        companyName: 'Sunrise Logistics',
+        logoUrl: 'https://example.com/sunrise.png',
+        expectedInTime: '09:30',
+        lunchMinWindowMinutes: 30,
+        standardShiftMinutes: 480,
+        fullDayMinMinutes: 480,
+        halfDayMinMinutes: 240,
+        halfDayMaxMinutes: 300
+      })
+    });
+    assert.equal(updateRes.status, 200);
+    const updatedJson = await updateRes.json();
+    assert.equal(updatedJson.settings.companyName, 'Sunrise Logistics');
+
+    // Public endpoints reflect updated branding
+    const qrJson = await (await fetch(`${baseUrl}/api/qr`)).json();
+    assert.equal(qrJson.companyName, 'Sunrise Logistics');
+    assert.equal(qrJson.logoUrl, 'https://example.com/sunrise.png');
+
+    const healthJson = await (await fetch(`${baseUrl}/api/health`)).json();
+    assert.equal(healthJson.companyName, 'Sunrise Logistics');
+
+    // Changing admin password returns a new valid cookie and invalidates the old session
+    const pwRes = await fetch(`${baseUrl}/api/admin/password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: oldCookie },
+      body: JSON.stringify({
+        currentPassword: 'admin-test-password',
+        newPassword: 'BrandNewPassword!2026'
+      })
+    });
+    assert.equal(pwRes.status, 200);
+    const newCookie = (pwRes.headers.get('set-cookie') || '').split(';')[0];
+    assert.ok(newCookie);
+
+    const oldCookieRes = await fetch(`${baseUrl}/api/admin/company-settings`, {
+      headers: { cookie: oldCookie }
+    });
+    assert.equal(oldCookieRes.status, 401);
+
+    const oldPwLogin = await loginAdmin(baseUrl, 'admin-test-password');
+    assert.equal(oldPwLogin.res.status, 401);
+
+    const newPwLogin = await loginAdmin(baseUrl, 'BrandNewPassword!2026');
+    assert.equal(newPwLogin.res.status, 200);
+
+    // Audit log captured login, branding/shift update, failed old login, and password change
+    const auditRes = await fetch(`${baseUrl}/api/admin/audit?limit=10`, {
+      headers: { cookie: newCookie }
+    });
+    assert.equal(auditRes.status, 200);
+    const { logs } = await auditRes.json();
+    const actions = logs.map((l) => l.action);
+    assert.ok(actions.includes('settings.shift_branding'));
+    assert.ok(actions.includes('admin.password_changed'));
+    assert.ok(actions.includes('admin.login_failed'));
   });
 });

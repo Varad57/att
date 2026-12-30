@@ -10,9 +10,12 @@ function createMockMysql() {
     sessions: [],
     attendance: [],
     holidays: [],
-    allowed_employees: []
+    allowed_employees: [],
+    company_settings: [],
+    audit_logs: []
   };
   let nextAttendanceId = 1;
+  let nextAuditId = 1;
   let schemaExecuted = 0;
   let txQueue = Promise.resolve();
 
@@ -322,6 +325,107 @@ function createMockMysql() {
       const before = tables.allowed_employees.length;
       tables.allowed_employees = tables.allowed_employees.filter((e) => e.name_key !== nameKey);
       return [{ affectedRows: before - tables.allowed_employees.length }, []];
+    }
+
+    // --- COMPANY SETTINGS ---
+    if (text.startsWith('SELECT * FROM company_settings WHERE id = 1 LIMIT 1')) {
+      const found = tables.company_settings.find((r) => r.id === 1);
+      return [found ? [cloneRow(found)] : [], []];
+    }
+
+    if (text.startsWith('INSERT INTO company_settings (')) {
+      const [
+        company_name,
+        expected_in_time,
+        lunch_min_window_min,
+        standard_shift_min,
+        full_day_min_min,
+        half_day_min_min,
+        half_day_max_min,
+        admin_password_hash
+      ] = params;
+      if (!tables.company_settings.some((r) => r.id === 1)) {
+        tables.company_settings.push({
+          id: 1,
+          company_name,
+          logo_url: '',
+          expected_in_time,
+          lunch_min_window_min,
+          standard_shift_min,
+          full_day_min_min,
+          half_day_min_min,
+          half_day_max_min,
+          admin_password_hash,
+          updated_at: new Date().toISOString()
+        });
+      }
+      return [{ affectedRows: 1 }, []];
+    }
+
+    if (text.startsWith('UPDATE company_settings SET admin_password_hash = ? WHERE id = 1')) {
+      const [admin_password_hash] = params;
+      for (const row of tables.company_settings) {
+        if (row.id === 1) {
+          row.admin_password_hash = admin_password_hash;
+          row.updated_at = new Date().toISOString();
+        }
+      }
+      return [{ affectedRows: 1 }, []];
+    }
+
+    if (text.startsWith('UPDATE company_settings SET company_name = ?')) {
+      const [
+        company_name,
+        logo_url,
+        expected_in_time,
+        lunch_min_window_min,
+        standard_shift_min,
+        full_day_min_min,
+        half_day_min_min,
+        half_day_max_min
+      ] = params;
+      for (const row of tables.company_settings) {
+        if (row.id === 1) {
+          row.company_name = company_name;
+          row.logo_url = logo_url;
+          row.expected_in_time = expected_in_time;
+          row.lunch_min_window_min = lunch_min_window_min;
+          row.standard_shift_min = standard_shift_min;
+          row.full_day_min_min = full_day_min_min;
+          row.half_day_min_min = half_day_min_min;
+          row.half_day_max_min = half_day_max_min;
+          row.updated_at = new Date().toISOString();
+        }
+      }
+      return [{ affectedRows: 1 }, []];
+    }
+
+    // --- AUDIT LOGS ---
+    if (text.startsWith('INSERT INTO audit_logs (action, details, actor, ip_address) VALUES (?, ?, ?, ?)')) {
+      const [action, details, actor, ip_address] = params;
+      const id = nextAuditId++;
+      tables.audit_logs.push({
+        id,
+        action,
+        details,
+        actor,
+        ip_address,
+        created_at: new Date().toISOString()
+      });
+      return [{ insertId: id, affectedRows: 1 }, []];
+    }
+
+    if (
+      text.startsWith(
+        'SELECT id, action, details, actor, ip_address, created_at FROM audit_logs ORDER BY id DESC LIMIT ?'
+      )
+    ) {
+      const [limit] = params;
+      const rows = [...tables.audit_logs]
+        .sort((a, b) => b.id - a.id)
+        .slice(0, Number(limit))
+        .map(cloneRow);
+      return [rows, []];
     }
 
     throw new Error(`Unsupported mock SQL: ${text}`);

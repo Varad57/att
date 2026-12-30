@@ -230,12 +230,12 @@ function createAttendanceStore(db, timezone) {
     return (rows || []).map(mapAttendanceRow);
   }
 
-  async function exportBuffer({ date, punchType } = {}) {
+  async function exportBuffer({ date, punchType, rules, companyName } = {}) {
     const rows = await getRows({ date, punchType });
-    return exportRowsToBuffer(rows, { punchType });
+    return exportRowsToBuffer(rows, { punchType, rules, companyName });
   }
 
-  async function exportMonthlyBuffer({ month, holidays, punchType } = {}) {
+  async function exportMonthlyBuffer({ month, holidays, punchType, rules, companyName } = {}) {
     const { monthStr, daysInMonth } = getMonthRange(month);
     const rows = await getRows({ month: monthStr, punchType });
     return exportMonthlyWorkbookToBuffer({
@@ -243,7 +243,9 @@ function createAttendanceStore(db, timezone) {
       daysInMonth,
       rows,
       holidays: holidays || [],
-      punchType
+      punchType,
+      rules,
+      companyName
     });
   }
 

@@ -9,6 +9,8 @@
 <body>
   <main class="container container-narrow">
     <section class="card">
+      <img id="brand-logo" class="brand-logo brand-logo-left hidden" alt="Company Logo">
+      <p id="brand-name" class="muted hidden" style="margin-bottom: 4px; font-weight: 600;"></p>
       <h1>Mark Attendance</h1>
 
       <div id="form-view">
@@ -93,6 +95,8 @@
       const sessionId = params.get('s') || '';
       const token = params.get('t') || '';
 
+      const brandLogoEl = document.getElementById('brand-logo');
+      const brandNameEl = document.getElementById('brand-name');
       const formView = document.getElementById('form-view');
       const successView = document.getElementById('success-view');
       const successDetails = document.getElementById('success-details');
@@ -127,6 +131,25 @@
         const selected = punchInputs.find((input) => input.checked);
         return selected ? selected.value : '';
       }
+
+      function applyBranding(companyName, logoUrl) {
+        if (companyName) {
+          brandNameEl.textContent = companyName;
+          brandNameEl.classList.remove('hidden');
+          document.title = companyName + ' - Mark Attendance';
+        }
+        if (logoUrl) {
+          brandLogoEl.src = logoUrl;
+          brandLogoEl.classList.remove('hidden');
+        } else {
+          brandLogoEl.classList.add('hidden');
+          brandLogoEl.removeAttribute('src');
+        }
+      }
+
+      brandLogoEl.addEventListener('error', () => {
+        brandLogoEl.classList.add('hidden');
+      });
 
       function applyPunchSequence(markedTypes, nextType) {
         const markedSet = new Set(Array.isArray(markedTypes) ? markedTypes : []);
@@ -163,6 +186,7 @@
             return;
           }
           applyPunchSequence(data.markedTypes || [], data.nextType);
+          applyBranding(data.companyName, data.logoUrl);
           if (!data.nextType) {
             showError('All 4 attendance punches have already been marked today.');
           }
