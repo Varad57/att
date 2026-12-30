@@ -1066,6 +1066,18 @@ describe('QR and attendance API (MySQL-backed)', () => {
     });
     const tok = generateStaticQrToken(active.secret, active.id);
 
+    // Public attendance status returns registered employee names for the phone dropdown
+    const statusRes = await fetch(
+      `${baseUrl}/api/attendance/status?s=${encodeURIComponent(active.id)}&t=${encodeURIComponent(tok)}&d=dev-wl-1`
+    );
+    assert.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    assert.deepEqual(statusJson.employees, [
+      'Ajay Kumar',
+      'Deepali Gotadke',
+      'Varad Upadhye'
+    ]);
+
     // Unlisted / misspelled name is rejected with 403
     const unlistedRes = await fetch(`${baseUrl}/api/attendance`, {
       method: 'POST',

@@ -28,7 +28,10 @@
 
         <form id="attend-form" novalidate>
           <div class="field">
-            <label for="name-input">Full Name</label>
+            <label id="name-label" for="name-input">Full Name</label>
+            <select id="name-select" class="hidden">
+              <option value="">-- Select your name --</option>
+            </select>
             <input
               id="name-input"
               type="text"
@@ -82,6 +85,7 @@
   <script>
     (function () {
       const DEVICE_ID_KEY = 'qr_attendance_device_id';
+      const LAST_NAME_KEY = 'qr_attendance_employee_name';
       const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
       const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
       const PUNCH_LABELS = {
@@ -105,6 +109,8 @@
       const retryBtn = document.getElementById('retry-loc-btn');
       const errorBoxEl = document.getElementById('error-box');
       const formEl = document.getElementById('attend-form');
+      const nameLabel = document.getElementById('name-label');
+      const nameSelectEl = document.getElementById('name-select');
       const nameInput = document.getElementById('name-input');
       const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
       const submitBtn = document.getElementById('submit-btn');
@@ -113,6 +119,7 @@
       let isSubmitting = false;
       let watchId = null;
       let refineTimer = null;
+      let useDropdown = false;
 
       function getDeviceId() {
         let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -168,6 +175,50 @@
         updateSubmitState();
       }
 
+      function populateEmployeeDropdown(names) {
+        const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string' && n.trim()) : [];
+        const savedName = (localStorage.getItem(LAST_NAME_KEY) || '').trim();
+
+        if (list.length > 0) {
+          useDropdown = true;
+          nameSelectEl.innerHTML = '';
+          const placeholderOpt = document.createElement('option');
+          placeholderOpt.value = '';
+          placeholderOpt.textContent = '-- Select your name --';
+          nameSelectEl.appendChild(placeholderOpt);
+
+          for (const empName of list) {
+            const opt = document.createElement('option');
+            opt.value = empName;
+            opt.textContent = empName;
+            nameSelectEl.appendChild(opt);
+          }
+
+          if (savedName && list.includes(savedName)) {
+            nameSelectEl.value = savedName;
+          } else {
+            nameSelectEl.value = '';
+          }
+
+          nameInput.classList.add('hidden');
+          nameInput.required = false;
+          nameSelectEl.classList.remove('hidden');
+          nameSelectEl.required = true;
+          nameLabel.htmlFor = 'name-select';
+        } else {
+          useDropdown = false;
+          nameSelectEl.classList.add('hidden');
+          nameSelectEl.required = false;
+          nameInput.classList.remove('hidden');
+          nameInput.required = true;
+          nameLabel.htmlFor = 'name-input';
+          if (savedName && !nameInput.value.trim()) {
+            nameInput.value = savedName;
+          }
+        }
+        updateSubmitState();
+      }
+
       async function loadAttendanceStatus() {
         try {
           const statusUrl =
@@ -185,6 +236,7 @@
             }
             return;
           }
+          populateEmployeeDropdown(data.employees);
           applyPunchSequence(data.markedTypes || [], data.nextType);
           applyBranding(data.companyName, data.logoUrl);
           if (!data.nextType) {
@@ -205,8 +257,13 @@
         errorBoxEl.classList.remove('hidden');
       }
 
+      function getEnteredName() {
+        return useDropdown ? nameSelectEl.value.trim() : nameInput.value.trim();
+      }
+
       function isNameValid() {
-        return NAME_REGEX.test(nameInput.value.trim());
+        const val = getEnteredName();
+        return useDropdown ? Boolean(val) : NAME_REGEX.test(val);
       }
 
       function updateSubmitState() {
@@ -347,6 +404,11 @@
         updateSubmitState();
       });
 
+      nameSelectEl.addEventListener('change', () => {
+        showError('');
+        updateSubmitState();
+      });
+
       for (const input of punchInputs) {
         input.addEventListener('change', () => {
           showError('');
@@ -373,7 +435,7 @@
             body: JSON.stringify({
               sessionId,
               token,
-              name: nameInput.value.trim(),
+              name: getEnteredName(),
               punchType,
               deviceId: getDeviceId(),
               lat: coords.lat,
@@ -394,6 +456,10 @@
             }
             showError(data.error || 'Could not mark attendance. Please try again.');
             return;
+          }
+
+          if (data.row && data.row.name) {
+            localStorage.setItem(LAST_NAME_KEY, data.row.name);
           }
 
           stopLocationWatch();

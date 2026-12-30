@@ -287,12 +287,16 @@ function createApp(config, services, options = {}) {
           ? null
           : getNextRequiredPunchType(markedTypes);
 
-      const branding = await getEffectiveSettings(settingsStore, config);
+      const [branding, employeeList] = await Promise.all([
+        getEffectiveSettings(settingsStore, config),
+        employeeStore ? employeeStore.listEmployees() : Promise.resolve([])
+      ]);
 
       return res.json({
         ok: true,
         companyName: branding.companyName,
         logoUrl: branding.logoUrl,
+        employees: employeeList.map((e) => e.displayName),
         sequence: PUNCH_SEQUENCE,
         markedTypes,
         nextType
