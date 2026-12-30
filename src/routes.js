@@ -61,6 +61,18 @@ function resolveBaseUrl(req, config) {
   return `${req.protocol}://${host}`;
 }
 
+function resolveBasePath(publicBaseUrl) {
+  if (!publicBaseUrl) {
+    return '';
+  }
+  try {
+    const pathname = new URL(publicBaseUrl).pathname.replace(/\/+$/, '');
+    return pathname === '/' ? '' : pathname;
+  } catch {
+    return '';
+  }
+}
+
 function parseNumberField(value, fallback) {
   if (value === undefined || value === null || value === '') {
     return fallback;
@@ -112,6 +124,27 @@ function createApp(config, services, options = {}) {
 
   app.use(express.json({ limit: '10kb' }));
   app.use(cookieParser());
+
+  const basePath = resolveBasePath(config.publicBaseUrl);
+  if (basePath) {
+    app.use((req, res, next) => {
+      const pathOnly = req.originalUrl.split('?')[0];
+      if (pathOnly === basePath) {
+        const q = req.originalUrl.includes('?')
+          ? req.originalUrl.slice(req.originalUrl.indexOf('?'))
+          : '';
+        return res.redirect(301, `${basePath}/${q}`);
+      }
+      if (
+        req.url === basePath ||
+        req.url.startsWith(`${basePath}/`) ||
+        req.url.startsWith(`${basePath}?`)
+      ) {
+        req.url = req.url.slice(basePath.length) || '/';
+      }
+      return next();
+    });
+  }
 
   const publicDir = path.resolve(__dirname, '..', 'public');
   app.use(express.static(publicDir));

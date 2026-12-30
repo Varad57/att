@@ -1133,4 +1133,39 @@ describe('QR and attendance API (MySQL-backed)', () => {
       companyName: 'Test Corp'
     });
   });
+
+  it('serves routes and static assets cleanly under a PUBLIC_BASE_URL subpath', async () => {
+    const subCtx = createTestContext({
+      PUBLIC_BASE_URL: 'http://66.116.253.125/~attandenceprojec/'
+    });
+    const { server: subServer, baseUrl: subBase } = await subCtx.start({
+      disableRateLimit: true
+    });
+    try {
+      const healthRes = await fetch(`${subBase}/~attandenceprojec/api/health`);
+      assert.equal(healthRes.status, 200);
+      assert.equal((await healthRes.json()).ok, true);
+
+      const pageRes = await fetch(`${subBase}/~attandenceprojec/`);
+      assert.equal(pageRes.status, 200);
+      const html = await pageRes.text();
+      assert.match(html, /href="styles\.css"/);
+
+      const noSlashRes = await fetch(`${subBase}/~attandenceprojec`, { redirect: 'manual' });
+      assert.equal(noSlashRes.status, 301);
+      assert.equal(noSlashRes.headers.get('location'), '/~attandenceprojec/');
+
+      const { cookie } = await loginAdmin(`${subBase}/~attandenceprojec`);
+      const sessRes = await fetch(`${subBase}/~attandenceprojec/api/admin/session`, {
+        headers: { cookie }
+      });
+      assert.equal(sessRes.status, 200);
+      assert.equal(
+        (await sessRes.json()).publicBaseUrl,
+        'http://66.116.253.125/~attandenceprojec'
+      );
+    } finally {
+      await new Promise((resolve) => subServer.close(resolve));
+    }
+  });
 });

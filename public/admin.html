@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Attendance Admin</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <main class="container">
@@ -308,7 +308,7 @@
       const employeesCountBadge = document.getElementById('employees-count-badge');
       const employeesTbody = document.getElementById('employees-tbody');
 
-      const DEFAULT_EMPLOYEE_LINK = 'https://webdreams.vercel.app/';
+      const DEFAULT_EMPLOYEE_LINK = new URL('./', window.location.href).href;
       let todayDate = '';
       let employeeLink = DEFAULT_EMPLOYEE_LINK;
       let qrInterval = null;
@@ -338,7 +338,7 @@
 
       async function refreshQr() {
         try {
-          const res = await fetch('/api/qr', { cache: 'no-store' });
+          const res = await fetch('api/qr', { cache: 'no-store' });
           if (!res.ok) return;
           const data = await res.json();
           if (!data.open) {
@@ -411,7 +411,7 @@
           if (tableTypeFilter.value) {
             qs.set('type', tableTypeFilter.value);
           }
-          const res = await fetch('/api/admin/attendance?' + qs.toString(), {
+          const res = await fetch('api/admin/attendance?' + qs.toString(), {
             cache: 'no-store'
           });
           if (res.status === 401) {
@@ -461,7 +461,7 @@
       async function loadDashboard() {
         showDashError('');
         showDashSuccess('');
-        const res = await fetch('/api/admin/session', { cache: 'no-store' });
+        const res = await fetch('api/admin/session', { cache: 'no-store' });
         if (res.status === 401) {
           showLogin();
           return false;
@@ -522,7 +522,7 @@
         e.preventDefault();
         loginError.classList.add('hidden');
         try {
-          const res = await fetch('/api/admin/login', {
+          const res = await fetch('api/admin/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ password: passwordInput.value })
@@ -542,7 +542,7 @@
       });
 
       logoutBtn.addEventListener('click', async () => {
-        await fetch('/api/admin/logout', { method: 'POST' });
+        await fetch('api/admin/logout', { method: 'POST' });
         showLogin();
       });
 
@@ -623,7 +623,7 @@
         showDashSuccess('');
         saveSettingsBtn.disabled = true;
         try {
-          const res = await fetch('/api/admin/settings', {
+          const res = await fetch('api/admin/settings', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -732,7 +732,7 @@
           }
           const customLabel = holidayLabelInput.value.trim();
           const label = customLabel || (isSunday ? 'Sunday' : 'National Holiday');
-          const res = await fetch('/api/admin/holidays', {
+          const res = await fetch('api/admin/holidays', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ date: dateStr, label })
@@ -834,7 +834,7 @@
         const month = holidayMonthInput.value || (todayDate ? todayDate.slice(0, 7) : '');
         if (!month) return;
         try {
-          const res = await fetch('/api/admin/holidays?month=' + encodeURIComponent(month), {
+          const res = await fetch('api/admin/holidays?month=' + encodeURIComponent(month), {
             cache: 'no-store'
           });
           if (res.status === 401) {
@@ -853,7 +853,7 @@
         showDashError('');
         showDashSuccess('');
         try {
-          const res = await fetch('/api/admin/holidays/' + encodeURIComponent(dateStr), {
+          const res = await fetch('api/admin/holidays/' + encodeURIComponent(dateStr), {
             method: 'DELETE'
           });
           if (!res.ok) {
@@ -915,7 +915,7 @@
 
       async function refreshEmployees() {
         try {
-          const res = await fetch('/api/admin/employees', { cache: 'no-store' });
+          const res = await fetch('api/admin/employees', { cache: 'no-store' });
           if (res.status === 401) {
             showLogin();
             return;
@@ -932,7 +932,7 @@
         showDashError('');
         showDashSuccess('');
         try {
-          const res = await fetch('/api/admin/employees/' + encodeURIComponent(nameKey), {
+          const res = await fetch('api/admin/employees/' + encodeURIComponent(nameKey), {
             method: 'DELETE'
           });
           const data = await res.json().catch(() => ({}));
@@ -955,7 +955,7 @@
         showDashSuccess('');
         addEmployeesBtn.disabled = true;
         try {
-          const res = await fetch('/api/admin/employees', {
+          const res = await fetch('api/admin/employees', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ names: raw })
@@ -987,7 +987,7 @@
         showDashSuccess('');
         markSundaysBtn.disabled = true;
         try {
-          const res = await fetch('/api/admin/holidays/sundays', {
+          const res = await fetch('api/admin/holidays/sundays', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ month })
@@ -1013,7 +1013,7 @@
         if (exportTypeSelect.value) {
           qs.set('type', exportTypeSelect.value);
         }
-        window.location.href = '/api/admin/export?' + qs.toString();
+        window.location.href = 'api/admin/export?' + qs.toString();
       });
 
       exportBtn.addEventListener('click', () => {
@@ -1025,7 +1025,7 @@
           qs.set('type', exportTypeSelect.value);
         }
         const query = qs.toString();
-        window.location.href = '/api/admin/export' + (query ? '?' + query : '');
+        window.location.href = 'api/admin/export' + (query ? '?' + query : '');
       });
 
       loadDashboard();
