@@ -131,6 +131,25 @@
         <p class="muted" style="margin-bottom: 10px;">
           Enter specific employee names (e.g. <strong>Varad Upadhye</strong> or <strong>Varad Upadhye &lt;varad@company.com&gt;</strong>, comma or new-line separated) or use the separate Name + Email fields. Matching ignores uppercase/lowercase and spaces.
         </p>
+
+        <form id="shared-pin-form" class="pin-box" style="margin-bottom: 14px; margin-top: 0;">
+          <div class="header-bar" style="margin-bottom: 6px;">
+            <label for="shared-employee-pin" style="font-weight: 600;">Shared 4-Digit Report PIN (Same for all employees)</label>
+            <span id="shared-pin-badge" class="badge">Not set</span>
+          </div>
+          <div class="search-row" style="margin-bottom: 0;">
+            <input
+              id="shared-employee-pin"
+              type="text"
+              inputmode="numeric"
+              pattern="\d{4}"
+              maxlength="4"
+              placeholder="Set 4-digit PIN (e.g. 2580)"
+            >
+            <button id="save-shared-pin-btn" type="submit" class="btn btn-primary">Save Shared PIN</button>
+          </div>
+        </form>
+
         <form id="employee-form" style="margin-bottom: 14px;">
           <div class="form-grid">
             <div class="field">
@@ -151,6 +170,17 @@
                 placeholder="e.g. varad@company.com"
               >
             </div>
+            <div class="field">
+              <label for="employee-pin-input">Custom PIN (optional, uses shared PIN if empty)</label>
+              <input
+                id="employee-pin-input"
+                type="text"
+                inputmode="numeric"
+                pattern="\d{4}"
+                maxlength="4"
+                placeholder="Leave blank to use shared PIN"
+              >
+            </div>
           </div>
           <button id="add-employees-btn" type="submit" class="btn btn-primary">Add Employee(s)</button>
         </form>
@@ -160,12 +190,13 @@
               <tr>
                 <th>Allowed Name</th>
                 <th>Email</th>
+                <th>4-Digit PIN</th>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody id="employees-tbody">
               <tr>
-                <td colspan="3" class="muted">No specific names added yet (all valid names allowed).</td>
+                <td colspan="4" class="muted">No specific names added yet (all valid names allowed).</td>
               </tr>
             </tbody>
           </table>
@@ -414,9 +445,15 @@
       const employeeForm = document.getElementById('employee-form');
       const employeeNamesInput = document.getElementById('employee-names-input');
       const employeeEmailInput = document.getElementById('employee-email-input');
+      const employeePinInput = document.getElementById('employee-pin-input');
       const addEmployeesBtn = document.getElementById('add-employees-btn');
       const employeesCountBadge = document.getElementById('employees-count-badge');
       const employeesTbody = document.getElementById('employees-tbody');
+      const sharedPinForm = document.getElementById('shared-pin-form');
+      const sharedEmployeePinInput = document.getElementById('shared-employee-pin');
+      const sharedPinBadge = document.getElementById('shared-pin-badge');
+      const saveSharedPinBtn = document.getElementById('save-shared-pin-btn');
+      let currentSharedPin = '';
 
       const adminBrandLogo = document.getElementById('admin-brand-logo');
       const adminBrandTitle = document.getElementById('admin-brand-title');
@@ -1027,6 +1064,13 @@
       }
 
       function renderEmployees(data) {
+        if (data && typeof data.sharedReportPin === 'string') {
+          currentSharedPin = data.sharedReportPin;
+          sharedEmployeePinInput.value = currentSharedPin;
+          sharedPinBadge.textContent = currentSharedPin
+            ? 'Active: ' + currentSharedPin
+            : 'Not set';
+        }
         const list = (data && data.employees) || [];
         employeesCountBadge.textContent =
           list.length > 0
@@ -1037,7 +1081,7 @@
         if (list.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 3;
+          td.colSpan = 4;
           td.className = 'muted';
           td.textContent = 'No specific names added yet (all valid names allowed).';
           tr.appendChild(td);
@@ -1063,6 +1107,19 @@
           emailTd.textContent = emp.email || '—';
           tr.appendChild(emailTd);
 
+          const pinTd = document.createElement('td');
+          const pinBadge = document.createElement('span');
+          pinBadge.className = 'badge';
+          if (emp.accessPin) {
+            pinBadge.textContent = 'Custom: ' + emp.accessPin;
+          } else if (currentSharedPin) {
+            pinBadge.textContent = 'Shared (' + currentSharedPin + ')';
+          } else {
+            pinBadge.textContent = 'Not set';
+          }
+          pinTd.appendChild(pinBadge);
+          tr.appendChild(pinTd);
+
           const actionTd = document.createElement('td');
           const rowActions = document.createElement('div');
           rowActions.className = 'actions-row';
@@ -1070,6 +1127,9 @@
 
           rowActions.appendChild(
             makeSmallButton('Edit Email', () => editEmployeeEmail(emp))
+          );
+          rowActions.appendChild(
+            makeSmallButton('Edit PIN', () => editEmployeePin(emp))
           );
           rowActions.appendChild(
             makeSmallButton('Copy Report Link', () => copyEmployeeReportLink(emp))
@@ -1085,6 +1145,37 @@
           tr.appendChild(actionTd);
 
           employeesTbody.appendChild(tr);
+        }
+      }
+
+      async function editEmployeePin(emp) {
+        const nextPin = window.prompt(
+          'Enter 4-digit custom PIN for ' + emp.displayName + ' (leave blank to use Shared PIN):',
+          emp.accessPin || ''
+        );
+        if (nextPin === null) return;
+        const trimmed = nextPin.trim();
+        if (trimmed !== '' && !/^\d{4}$/.test(trimmed)) {
+          showDashError('Employee PIN must be exactly 4 digits (or empty for Shared PIN).');
+          return;
+        }
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('api/admin/employees/' + encodeURIComponent(emp.nameKey), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accessPin: trimmed })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not update PIN');
+            return;
+          }
+          showDashSuccess('Updated 4-digit PIN for "' + emp.displayName + '".');
+          await Promise.all([refreshEmployees(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while updating PIN');
         }
       }
 
@@ -1178,10 +1269,45 @@
         }
       }
 
+      sharedPinForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const pin = sharedEmployeePinInput.value.trim();
+        if (pin !== '' && !/^\d{4}$/.test(pin)) {
+          showDashError('Shared Employee PIN must be exactly 4 digits (or blank to clear).');
+          return;
+        }
+        showDashError('');
+        showDashSuccess('');
+        saveSharedPinBtn.disabled = true;
+        try {
+          const res = await fetch('api/admin/employee-pin', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not save shared PIN');
+            return;
+          }
+          showDashSuccess(
+            data.sharedReportPin
+              ? 'Saved shared 4-digit PIN (' + data.sharedReportPin + ') for all employees.'
+              : 'Cleared shared 4-digit PIN.'
+          );
+          await Promise.all([refreshEmployees(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while saving shared PIN');
+        } finally {
+          saveSharedPinBtn.disabled = false;
+        }
+      });
+
       employeeForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const raw = employeeNamesInput.value.trim();
         const emailVal = employeeEmailInput.value.trim();
+        const pinVal = employeePinInput.value.trim();
         if (!raw) return;
         showDashError('');
         showDashSuccess('');
@@ -1190,7 +1316,7 @@
           const res = await fetch('api/admin/employees', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ names: raw, email: emailVal })
+            body: JSON.stringify({ names: raw, email: emailVal, accessPin: pinVal })
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -1199,6 +1325,7 @@
           }
           employeeNamesInput.value = '';
           employeeEmailInput.value = '';
+          employeePinInput.value = '';
           const addedCount = (data.added && data.added.length) || 0;
           showDashSuccess('Saved ' + addedCount + ' employee name(s) to allowlist.');
           renderEmployees(data);

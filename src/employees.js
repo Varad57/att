@@ -7,6 +7,7 @@ const { constantTimeEqual } = require('./token');
 
 const NAME_PATTERN = /^[\p{L}\p{M} .'-]+$/u;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PIN_PATTERN = /^\d{4}$/;
 
 function cleanDisplayName(name) {
   return String(name ?? '')
@@ -31,6 +32,10 @@ function isValidEmail(email) {
   return cleaned.length <= 160 && EMAIL_PATTERN.test(cleaned);
 }
 
+function isValidPin(pin) {
+  return PIN_PATTERN.test(String(pin ?? '').trim());
+}
+
 function generateReportToken() {
   return crypto.randomBytes(24).toString('hex');
 }
@@ -39,23 +44,26 @@ function parseEmployeeInputItem(raw) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return {
       displayName: cleanDisplayName(raw.name !== undefined ? raw.name : raw.displayName),
-      email: cleanEmail(raw.email)
+      email: cleanEmail(raw.email),
+      accessPin: raw.accessPin !== undefined ? String(raw.accessPin).trim() : ''
     };
   }
   const str = String(raw ?? '').trim();
   if (!str) {
-    return { displayName: '', email: '' };
+    return { displayName: '', email: '', accessPin: '' };
   }
   const angleMatch = str.match(/^(.*?)<\s*([^<>\s]+)\s*>$/);
   if (angleMatch) {
     return {
       displayName: cleanDisplayName(angleMatch[1]),
-      email: cleanEmail(angleMatch[2])
+      email: cleanEmail(angleMatch[2]),
+      accessPin: ''
     };
   }
   return {
     displayName: cleanDisplayName(str),
-    email: ''
+    email: '',
+    accessPin: ''
   };
 }
 
@@ -69,12 +77,13 @@ function createEmployeeStore(db) {
 
   async function listEmployees() {
     const [rows] = await db.query(
-      'SELECT name_key, display_name, email, report_token FROM allowed_employees ORDER BY display_name ASC'
+      'SELECT name_key, display_name, email, report_token, access_pin FROM allowed_employees ORDER BY display_name ASC'
     );
     const result = [];
     for (const row of rows || []) {
       const nameKey = String(row.name_key);
       let reportToken = String(row.report_token || '');
+      const accessPin = String(row.access_pin || '');
       if (!reportToken) {
         reportToken = generateReportToken();
         await db.query(
@@ -86,7 +95,8 @@ function createEmployeeStore(db) {
         nameKey,
         displayName: String(row.display_name),
         email: String(row.email || ''),
-        reportToken
+        reportToken,
+        accessPin
       });
     }
     return result;
@@ -122,6 +132,11 @@ function createEmployeeStore(db) {
         invalidEmails.push(parsed.email);
         continue;
       }
+      if (parsed.accessPin && !isValidPin(parsed.accessPin)) {
+        const err = new Error('Employee PIN must be exactly 4 digits');
+        err.statusCode = 400;
+        throw err;
+      }
       const key = normalizeEmployeeKey(parsed.displayName);
       if (key) {
         const existing = uniqueByKey.get(key);
@@ -129,7 +144,8 @@ function createEmployeeStore(db) {
           name_key: key,
           display_name: parsed.displayName,
           email: parsed.email || (existing ? existing.email : ''),
-          report_token: (existing && existing.report_token) || generateReportToken()
+          report_token: (existing && existing.report_token) || generateReportToken(),
+          access_pin: parsed.accessPin || (existing && existing.access_pin) || ''
         });
       }
     }
@@ -154,20 +170,22 @@ function createEmployeeStore(db) {
       throw err;
     }
 
-    const placeholders = rows.map(() => '(?, ?, ?, ?)').join(', ');
+    const placeholders = rows.map(() => '(?, ?, ?, ?, ?)').join(', ');
     const params = rows.flatMap((r) => [
       r.name_key,
       r.display_name,
       r.email,
-      r.report_token
+      r.report_token,
+      r.access_pin
     ]);
     await db.query(
-      `INSERT INTO allowed_employees (name_key, display_name, email, report_token)
+      `INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          display_name = VALUES(display_name),
          email = IF(VALUES(email) <> '', VALUES(email), email),
-         report_token = IF(report_token = '', VALUES(report_token), report_token)`,
+         report_token = IF(report_token = '', VALUES(report_token), report_token),
+         access_pin = IF(access_pin = '', VALUES(access_pin), access_pin)`,
       params
     );
 
@@ -177,11 +195,12 @@ function createEmployeeStore(db) {
       nameKey: row.name_key,
       displayName: row.display_name,
       email: row.email,
-      reportToken: row.report_token
+      reportToken: row.report_token,
+      accessPin: row.access_pin
     });
   }
 
-  async function updateEmployee(nameKey, { displayName, email } = {}) {
+  async function updateEmployee(nameKey, { displayName, email, accessPin } = {}) {
     const key = normalizeEmployeeKey(nameKey);
     if (!key) {
       const err = new Error('Valid employee key is required');
@@ -214,15 +233,23 @@ function createEmployeeStore(db) {
       throw err;
     }
 
+    const nextPin = accessPin !== undefined ? String(accessPin).trim() : existing.accessPin;
+    if (nextPin !== '' && !isValidPin(nextPin)) {
+      const err = new Error('Employee PIN must be exactly 4 digits (or empty to use shared PIN)');
+      err.statusCode = 400;
+      throw err;
+    }
+
     await db.query(
-      'UPDATE allowed_employees SET display_name = ?, email = ? WHERE name_key = ?',
-      [nextDisplayName, nextEmail, key]
+      'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ? WHERE name_key = ?',
+      [nextDisplayName, nextEmail, nextPin, key]
     );
     return {
       nameKey: key,
       displayName: nextDisplayName,
       email: nextEmail,
-      reportToken: existing.reportToken
+      reportToken: existing.reportToken,
+      accessPin: nextPin
     };
   }
 
@@ -261,6 +288,27 @@ function createEmployeeStore(db) {
       return null;
     }
     return match;
+  }
+
+  async function verifyPinForReport(nameOrKey, candidatePin, sharedPin = '') {
+    const key = normalizeEmployeeKey(nameOrKey);
+    const pin = String(candidatePin ?? '').trim();
+    if (!key) {
+      return { status: 'invalid', employee: null };
+    }
+    const list = await listEmployees();
+    const match = list.find((emp) => emp.nameKey === key);
+    if (!match) {
+      return { status: 'invalid', employee: null };
+    }
+    const expectedPin = match.accessPin || String(sharedPin || '').trim();
+    if (!isValidPin(expectedPin)) {
+      return { status: 'not_configured', employee: null };
+    }
+    if (!isValidPin(pin) || !constantTimeEqual(pin, expectedPin)) {
+      return { status: 'invalid', employee: null };
+    }
+    return { status: 'ok', employee: match };
   }
 
   async function removeEmployee(nameKey) {
@@ -309,6 +357,7 @@ function createEmployeeStore(db) {
     updateEmployee,
     resetReportToken,
     verifyReportAccess,
+    verifyPinForReport,
     removeEmployee,
     resolveSubmittedName
   };
@@ -320,6 +369,7 @@ module.exports = {
   isValidEmployeeName,
   cleanEmail,
   isValidEmail,
+  isValidPin,
   parseEmployeeInputItem,
   createEmployeeStore
 };

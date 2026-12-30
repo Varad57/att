@@ -182,6 +182,7 @@ function createApp(config, services, options = {}) {
   const qrLimiter = createLimiter(60, 60 * 1000, enableRateLimit);
   const attendanceLimiter = createLimiter(20, 60 * 1000, enableRateLimit);
   const loginLimiter = createLimiter(5, 60 * 1000, enableRateLimit);
+  const pinUnlockLimiter = createLimiter(10, 60 * 1000, enableRateLimit);
 
   // Public: GET /api/health
   app.get('/api/health', async (_req, res) => {
@@ -831,12 +832,40 @@ function createApp(config, services, options = {}) {
       if (!employeeStore) {
         return res.status(500).json({ error: 'Employee store not configured' });
       }
-      const employees = await employeeStore.listEmployees();
+      const [employees, settings] = await Promise.all([
+        employeeStore.listEmployees(),
+        settingsStore ? settingsStore.getSettings() : Promise.resolve(null)
+      ]);
       return res.json({
         employees,
+        sharedReportPin: settings ? settings.employeeReportPin : '',
         allowlistActive: employees.length > 0
       });
     } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.put('/api/admin/employee-pin', adminAuth, async (req, res, next) => {
+    try {
+      if (!settingsStore) {
+        return res.status(500).json({ error: 'Settings store not configured' });
+      }
+      const pin = req.body && req.body.pin !== undefined ? String(req.body.pin).trim() : '';
+      const updated = await settingsStore.updateSettings({ employeeReportPin: pin });
+      await recordAudit(
+        auditStore,
+        req,
+        'employee.shared_pin_updated',
+        updated.employeeReportPin
+          ? 'Updated shared 4-digit Employee Report PIN'
+          : 'Cleared shared Employee Report PIN'
+      );
+      return res.json({ ok: true, sharedReportPin: updated.employeeReportPin });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
       return next(err);
     }
   });
@@ -848,7 +877,12 @@ function createApp(config, services, options = {}) {
       }
       const body = req.body || {};
       const input = body.names !== undefined ? body.names : body.name;
-      const added = await employeeStore.addEmployees(input, body.email);
+      const singlePin = body.accessPin !== undefined ? body.accessPin : body.pin;
+      const normalizedInput =
+        typeof input === 'string' && !/[\r\n,]/.test(input) && (body.email || singlePin)
+          ? [{ name: input, email: body.email, accessPin: singlePin }]
+          : input;
+      const added = await employeeStore.addEmployees(normalizedInput, body.email);
       const employees = await employeeStore.listEmployees();
       await recordAudit(
         auditStore,
@@ -878,7 +912,8 @@ function createApp(config, services, options = {}) {
       const body = req.body || {};
       const employee = await employeeStore.updateEmployee(req.params.nameKey, {
         displayName: body.displayName !== undefined ? body.displayName : body.name,
-        email: body.email
+        email: body.email,
+        accessPin: body.accessPin !== undefined ? body.accessPin : body.pin
       });
       await recordAudit(
         auditStore,
@@ -928,6 +963,54 @@ function createApp(config, services, options = {}) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });
       }
+      return next(err);
+    }
+  });
+
+  // Public (PIN-verified via QR session): POST /api/employee-report/unlock
+  app.post('/api/employee-report/unlock', pinUnlockLimiter, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const { sessionId, token, name, nameKey, pin } = req.body || {};
+      const { error: qrError } = await validateSessionAndToken(
+        sessionStore,
+        config,
+        sessionId,
+        token
+      );
+      if (qrError) {
+        return res.status(400).json({ error: qrError });
+      }
+
+      const target = typeof nameKey === 'string' && nameKey.trim() ? nameKey.trim() : name;
+      const settings = settingsStore ? await settingsStore.getSettings() : null;
+      const sharedPin = settings ? settings.employeeReportPin : '';
+      const check = await employeeStore.verifyPinForReport(target, pin, sharedPin);
+      if (check.status === 'not_configured') {
+        return res.status(400).json({
+          error: 'Admin has not set the 4-digit Employee Report PIN yet.'
+        });
+      }
+      if (check.status !== 'ok' || !check.employee) {
+        return res.status(401).json({ error: 'Invalid 4-digit PIN for selected employee' });
+      }
+      const employee = check.employee;
+
+      return res.json({
+        ok: true,
+        nameKey: employee.nameKey,
+        displayName: employee.displayName,
+        reportToken: employee.reportToken,
+        redirectUrl:
+          'report.html?e=' +
+          encodeURIComponent(employee.nameKey) +
+          '&t=' +
+          encodeURIComponent(employee.reportToken)
+      });
+    } catch (err) {
       return next(err);
     }
   });

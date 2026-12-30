@@ -29,6 +29,17 @@
         <form id="attend-form" novalidate>
           <div class="field">
             <label id="name-label" for="name-input">Full Name</label>
+            <div id="name-search-wrap" class="search-row hidden">
+              <input
+                id="name-search"
+                type="search"
+                placeholder="Type your name to search..."
+                autocomplete="off"
+                aria-label="Search employee name"
+              >
+              <button id="name-search-btn" type="button" class="btn btn-secondary">Search</button>
+            </div>
+            <p id="name-search-hint" class="muted hidden" style="font-size: 0.8rem; margin: 0 0 6px;"></p>
             <select id="name-select" class="hidden">
               <option value="">-- Select your name --</option>
             </select>
@@ -68,6 +79,34 @@
             Mark attendance
           </button>
         </form>
+
+        <div style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;">
+          <button id="see-report-btn" type="button" class="btn btn-secondary btn-block" disabled>
+            See My Attendance Report
+          </button>
+          <div id="pin-prompt-box" class="pin-box hidden">
+            <div class="field" style="margin-bottom: 10px;">
+              <label for="report-pin-input">Enter 4-Digit Employee PIN (saved once on this phone)</label>
+              <input
+                id="report-pin-input"
+                type="password"
+                inputmode="numeric"
+                pattern="\d{4}"
+                maxlength="4"
+                placeholder="Enter 4-digit PIN"
+                autocomplete="one-time-code"
+              >
+            </div>
+            <div class="actions-row">
+              <button id="unlock-report-btn" type="button" class="btn btn-primary" style="flex: 1;">
+                Unlock Report
+              </button>
+              <button id="cancel-pin-btn" type="button" class="btn btn-secondary">
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div id="success-view" class="success-box hidden">
@@ -86,6 +125,7 @@
     (function () {
       const DEVICE_ID_KEY = 'qr_attendance_device_id';
       const LAST_NAME_KEY = 'qr_attendance_employee_name';
+      const REPORT_TOKENS_KEY = 'qr_attendance_report_tokens';
       const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
       const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
       const PUNCH_LABELS = {
@@ -110,16 +150,26 @@
       const errorBoxEl = document.getElementById('error-box');
       const formEl = document.getElementById('attend-form');
       const nameLabel = document.getElementById('name-label');
+      const nameSearchWrap = document.getElementById('name-search-wrap');
+      const nameSearchInput = document.getElementById('name-search');
+      const nameSearchBtn = document.getElementById('name-search-btn');
+      const nameSearchHint = document.getElementById('name-search-hint');
       const nameSelectEl = document.getElementById('name-select');
       const nameInput = document.getElementById('name-input');
       const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
       const submitBtn = document.getElementById('submit-btn');
+      const seeReportBtn = document.getElementById('see-report-btn');
+      const pinPromptBox = document.getElementById('pin-prompt-box');
+      const reportPinInput = document.getElementById('report-pin-input');
+      const unlockReportBtn = document.getElementById('unlock-report-btn');
+      const cancelPinBtn = document.getElementById('cancel-pin-btn');
 
       let coords = null;
       let isSubmitting = false;
       let watchId = null;
       let refineTimer = null;
       let useDropdown = false;
+      let allEmployeeNames = [];
 
       function getDeviceId() {
         let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -175,38 +225,106 @@
         updateSubmitState();
       }
 
-      function populateEmployeeDropdown(names) {
-        const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string' && n.trim()) : [];
-        const savedName = (localStorage.getItem(LAST_NAME_KEY) || '').trim();
+      function normalizeKey(str) {
+        return String(str || '').replace(/^'/, '').replace(/\s+/g, '').toLowerCase();
+      }
 
-        if (list.length > 0) {
-          useDropdown = true;
-          nameSelectEl.innerHTML = '';
+      function getSavedReportTokens() {
+        try {
+          const raw = localStorage.getItem(REPORT_TOKENS_KEY);
+          const parsed = raw ? JSON.parse(raw) : {};
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (_err) {
+          return {};
+        }
+      }
+
+      function saveReportToken(nameKey, reportToken) {
+        const map = getSavedReportTokens();
+        map[nameKey] = reportToken;
+        localStorage.setItem(REPORT_TOKENS_KEY, JSON.stringify(map));
+      }
+
+      function filterEmployeeOptions(query, preferredSelection) {
+        const rawQuery = String(query || '').trim();
+        const compactQuery = normalizeKey(rawQuery);
+        const lowerQuery = rawQuery.toLowerCase();
+
+        const matches = !rawQuery
+          ? allEmployeeNames.slice()
+          : allEmployeeNames.filter((empName) => {
+              const lower = empName.toLowerCase();
+              const compact = normalizeKey(empName);
+              return lower.includes(lowerQuery) || compact.includes(compactQuery);
+            });
+
+        const currentSelected =
+          preferredSelection !== undefined ? preferredSelection : nameSelectEl.value;
+        nameSelectEl.innerHTML = '';
+
+        if (matches.length === 0) {
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '';
+          emptyOpt.textContent = '-- No matching employee found --';
+          nameSelectEl.appendChild(emptyOpt);
+          nameSelectEl.value = '';
+          nameSearchHint.textContent = 'No employees match "' + rawQuery + '"';
+        } else {
           const placeholderOpt = document.createElement('option');
           placeholderOpt.value = '';
-          placeholderOpt.textContent = '-- Select your name --';
+          placeholderOpt.textContent =
+            rawQuery && matches.length > 1
+              ? '-- Select your name (' + matches.length + ' matches) --'
+              : '-- Select your name (' + matches.length + ') --';
           nameSelectEl.appendChild(placeholderOpt);
 
-          for (const empName of list) {
+          for (const empName of matches) {
             const opt = document.createElement('option');
             opt.value = empName;
             opt.textContent = empName;
             nameSelectEl.appendChild(opt);
           }
 
-          if (savedName && list.includes(savedName)) {
-            nameSelectEl.value = savedName;
+          if (rawQuery && matches.length === 1) {
+            nameSelectEl.value = matches[0];
+            nameSearchHint.textContent = '1 match found — selected automatically';
+          } else if (currentSelected && matches.includes(currentSelected)) {
+            nameSelectEl.value = currentSelected;
+            nameSearchHint.textContent = rawQuery
+              ? 'Showing ' + matches.length + ' of ' + allEmployeeNames.length + ' employees'
+              : allEmployeeNames.length + ' registered employees';
           } else {
             nameSelectEl.value = '';
+            nameSearchHint.textContent = rawQuery
+              ? 'Showing ' + matches.length + ' of ' + allEmployeeNames.length + ' employees'
+              : allEmployeeNames.length + ' registered employees';
           }
+        }
+        updateSubmitState();
+      }
 
+      function populateEmployeeDropdown(names) {
+        const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string' && n.trim()) : [];
+        const savedName = (localStorage.getItem(LAST_NAME_KEY) || '').trim();
+        allEmployeeNames = list;
+
+        if (list.length > 0) {
+          useDropdown = true;
           nameInput.classList.add('hidden');
           nameInput.required = false;
+          nameSearchWrap.classList.remove('hidden');
+          nameSearchHint.classList.remove('hidden');
           nameSelectEl.classList.remove('hidden');
           nameSelectEl.required = true;
           nameLabel.htmlFor = 'name-select';
+          filterEmployeeOptions(
+            nameSearchInput.value,
+            savedName && list.includes(savedName) ? savedName : ''
+          );
         } else {
           useDropdown = false;
+          nameSearchWrap.classList.add('hidden');
+          nameSearchHint.classList.add('hidden');
           nameSelectEl.classList.add('hidden');
           nameSelectEl.required = false;
           nameInput.classList.remove('hidden');
@@ -267,13 +385,15 @@
       }
 
       function updateSubmitState() {
+        const nameValid = isNameValid();
         submitBtn.disabled =
           isSubmitting ||
           !coords ||
           !sessionId ||
           !token ||
-          !isNameValid() ||
+          !nameValid ||
           !getSelectedPunchType();
+        seeReportBtn.disabled = isSubmitting || !sessionId || !token || !nameValid;
       }
 
       function stopLocationWatch() {
@@ -401,12 +521,93 @@
 
       nameInput.addEventListener('input', () => {
         showError('');
+        pinPromptBox.classList.add('hidden');
         updateSubmitState();
       });
 
       nameSelectEl.addEventListener('change', () => {
         showError('');
+        pinPromptBox.classList.add('hidden');
         updateSubmitState();
+      });
+
+      nameSearchInput.addEventListener('input', () => {
+        showError('');
+        pinPromptBox.classList.add('hidden');
+        filterEmployeeOptions(nameSearchInput.value);
+      });
+
+      nameSearchBtn.addEventListener('click', () => {
+        showError('');
+        filterEmployeeOptions(nameSearchInput.value);
+        nameSelectEl.focus();
+      });
+
+      seeReportBtn.addEventListener('click', () => {
+        const entered = getEnteredName();
+        if (!entered || !sessionId || !token) return;
+        showError('');
+        const key = normalizeKey(entered);
+        const savedTokens = getSavedReportTokens();
+        if (savedTokens[key]) {
+          window.location.href =
+            'report.html?e=' + encodeURIComponent(key) + '&t=' + encodeURIComponent(savedTokens[key]);
+          return;
+        }
+        reportPinInput.value = '';
+        pinPromptBox.classList.remove('hidden');
+        reportPinInput.focus();
+      });
+
+      cancelPinBtn.addEventListener('click', () => {
+        pinPromptBox.classList.add('hidden');
+        reportPinInput.value = '';
+      });
+
+      async function handleUnlockReport() {
+        const entered = getEnteredName();
+        const pin = reportPinInput.value.trim();
+        if (!entered || !/^\d{4}$/.test(pin)) {
+          showError('Please enter your 4-digit PIN.');
+          return;
+        }
+        showError('');
+        unlockReportBtn.disabled = true;
+        unlockReportBtn.textContent = 'Checking...';
+        try {
+          const res = await fetch('api/employee-report/unlock', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId,
+              token,
+              name: entered,
+              nameKey: normalizeKey(entered),
+              pin
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showError(data.error || 'Could not unlock report.');
+            return;
+          }
+          saveReportToken(data.nameKey, data.reportToken);
+          localStorage.setItem(LAST_NAME_KEY, data.displayName || entered);
+          window.location.href = data.redirectUrl;
+        } catch (_err) {
+          showError('Network error while checking PIN.');
+        } finally {
+          unlockReportBtn.disabled = false;
+          unlockReportBtn.textContent = 'Unlock Report';
+        }
+      }
+
+      unlockReportBtn.addEventListener('click', handleUnlockReport);
+      reportPinInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          handleUnlockReport();
+        }
       });
 
       for (const input of punchInputs) {

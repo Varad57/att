@@ -138,6 +138,7 @@ p {
 .field input[type="time"],
 .field input[type="url"],
 .field input[type="email"],
+.field input[type="search"],
 .field textarea,
 .field select {
   width: 100%;
@@ -519,4 +520,23 @@ th {
   font-size: 1.25rem;
   font-weight: 700;
   color: var(--text);
+}
+
+.search-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.search-row input[type="search"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.pin-box {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
 }

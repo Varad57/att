@@ -77,6 +77,23 @@ function ensureSchema(db) {
         "ALTER TABLE allowed_employees ADD COLUMN report_token VARCHAR(64) NOT NULL DEFAULT ''"
       );
     }
+    if (!colNames.has('access_pin')) {
+      await db.query(
+        "ALTER TABLE allowed_employees ADD COLUMN access_pin VARCHAR(16) NOT NULL DEFAULT ''"
+      );
+    }
+
+    const [settingsCols] = await db.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'company_settings'"
+    );
+    const settingsColNames = new Set(
+      (settingsCols || []).map((c) => String(c.COLUMN_NAME).toLowerCase())
+    );
+    if (!settingsColNames.has('employee_report_pin')) {
+      await db.query(
+        "ALTER TABLE company_settings ADD COLUMN employee_report_pin VARCHAR(16) NOT NULL DEFAULT ''"
+      );
+    }
   })();
 
   const tracked = run.catch((err) => {

@@ -727,23 +727,43 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(priya.email, 'priya@company.com');
     assert.equal(rohan.email, 'rohan@company.com');
     assert.equal(priya.reportToken.length, 48);
+    // PIN is not auto-generated; stays empty until admin decides a shared or custom PIN
+    assert.equal(priya.accessPin, '');
+    assert.equal(rohan.accessPin, '');
 
-    // Updating displayName without email preserves existing email and reportToken
+    // Before admin sets a shared PIN, verification reports not_configured
+    assert.equal((await empStore.verifyPinForReport('Priya Nair', '2580', '')).status, 'not_configured');
+
+    // Once admin sets a shared PIN (e.g. '2580'), all employees verify with the same PIN
+    assert.equal((await empStore.verifyPinForReport('Priya Nair', '2580', '2580')).status, 'ok');
+    assert.equal((await empStore.verifyPinForReport('Rohan Verma', '2580', '2580')).status, 'ok');
+    assert.equal((await empStore.verifyPinForReport('Rohan Verma', '9999', '2580')).status, 'invalid');
+
+    // Updating displayName without email/pin preserves existing email and reportToken
     await empStore.addEmployees('Priya Nair');
     const afterReAdd = (await empStore.listEmployees()).find((e) => e.nameKey === 'priyanair');
     assert.equal(afterReAdd.email, 'priya@company.com');
     assert.equal(afterReAdd.reportToken, priya.reportToken);
 
-    // Explicit edit can update or clear email; invalid email rejected
+    // Explicit edit can update email or set an optional custom 4-digit PIN override
     await assert.rejects(
       () => empStore.addEmployees('Bad Email <not-an-email>'),
       (err) => err.statusCode === 400
     );
-    await empStore.updateEmployee('priyanair', { email: 'priya.n@company.com' });
-    assert.equal(
-      (await empStore.listEmployees()).find((e) => e.nameKey === 'priyanair').email,
-      'priya.n@company.com'
+    await assert.rejects(
+      () => empStore.updateEmployee('priyanair', { accessPin: '123' }),
+      (err) => err.statusCode === 400
     );
+    await empStore.updateEmployee('priyanair', {
+      email: 'priya.n@company.com',
+      accessPin: '5678'
+    });
+    const updatedPriya = (await empStore.listEmployees()).find((e) => e.nameKey === 'priyanair');
+    assert.equal(updatedPriya.email, 'priya.n@company.com');
+    assert.equal(updatedPriya.accessPin, '5678');
+
+    assert.equal((await empStore.verifyPinForReport('Priya Nair', '5678', '2580')).status, 'ok');
+    assert.equal((await empStore.verifyPinForReport('Priya Nair', '2580', '2580')).status, 'invalid');
 
     // Report token verification and reset
     assert.ok(await empStore.verifyReportAccess('priyanair', priya.reportToken));

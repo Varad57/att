@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS allowed_employees (
   display_name VARCHAR(100) NOT NULL,
   email VARCHAR(160) NOT NULL DEFAULT '',
   report_token VARCHAR(64) NOT NULL DEFAULT '',
+  access_pin VARCHAR(16) NOT NULL DEFAULT '',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   full_day_min_min INT NOT NULL DEFAULT 450,
   half_day_min_min INT NOT NULL DEFAULT 240,
   half_day_max_min INT NOT NULL DEFAULT 300,
+  employee_report_pin VARCHAR(16) NOT NULL DEFAULT '',
   admin_password_hash VARCHAR(255) NOT NULL DEFAULT '',
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

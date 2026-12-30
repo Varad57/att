@@ -1282,6 +1282,8 @@ describe('QR and attendance API (MySQL-backed)', () => {
     const varad = addJson.employees.find((e) => e.nameKey === 'varadupadhye');
     assert.equal(varad.email, 'varad@company.com');
     assert.ok(varad.reportToken);
+    // PIN is not auto-generated; stays empty until admin sets shared PIN
+    assert.equal(varad.accessPin, '');
 
     // Edit Ajay's email via PUT
     const editRes = await fetch(`${baseUrl}/api/admin/employees/ajaykumar`, {
@@ -1290,9 +1292,10 @@ describe('QR and attendance API (MySQL-backed)', () => {
       body: JSON.stringify({ email: 'ajay@company.com' })
     });
     assert.equal(editRes.status, 200);
-    assert.equal((await editRes.json()).employee.email, 'ajay@company.com');
+    const editedAjay = (await editRes.json()).employee;
+    assert.equal(editedAjay.email, 'ajay@company.com');
 
-    // Public status dropdown list must NOT expose emails or report tokens
+    // Public status dropdown list must NOT expose emails, report tokens, or PINs
     const active = await ctx.sessionStore.ensureActiveSession({
       lat: 28.6139,
       lng: 77.209,
@@ -1305,6 +1308,71 @@ describe('QR and attendance API (MySQL-backed)', () => {
       )
     ).json();
     assert.deepEqual(statusJson.employees, ['Ajay Kumar', 'Varad Upadhye']);
+
+    // Before admin sets shared PIN, unlock returns 400
+    const unsetPinRes = await fetch(`${baseUrl}/api/employee-report/unlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Ajay Kumar',
+        pin: '4321'
+      })
+    });
+    assert.equal(unsetPinRes.status, 400);
+
+    // Admin sets ONE shared 4-digit PIN for all employees
+    const setSharedRes = await fetch(`${baseUrl}/api/admin/employee-pin`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ pin: '4321' })
+    });
+    assert.equal(setSharedRes.status, 200);
+    assert.equal((await setSharedRes.json()).sharedReportPin, '4321');
+
+    // Wrong PIN rejects (401); both Ajay and Varad unlock cleanly with the SAME shared PIN '4321'
+    const wrongPinRes = await fetch(`${baseUrl}/api/employee-report/unlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Ajay Kumar',
+        pin: '9999'
+      })
+    });
+    assert.equal(wrongPinRes.status, 401);
+
+    const ajayPinRes = await fetch(`${baseUrl}/api/employee-report/unlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Ajay Kumar',
+        pin: '4321'
+      })
+    });
+    assert.equal(ajayPinRes.status, 200);
+    const unlockJson = await ajayPinRes.json();
+    assert.equal(unlockJson.ok, true);
+    assert.equal(unlockJson.nameKey, 'ajaykumar');
+    assert.equal(unlockJson.reportToken, editedAjay.reportToken);
+    assert.match(unlockJson.redirectUrl, /^report\.html\?e=ajaykumar&t=/);
+
+    const varadPinRes = await fetch(`${baseUrl}/api/employee-report/unlock`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Varad Upadhye',
+        pin: '4321'
+      })
+    });
+    assert.equal(varadPinRes.status, 200);
+    assert.equal((await varadPinRes.json()).reportToken, varad.reportToken);
 
     // Record sequential punches for Varad on 2026-12-24 (8h) and Ajay (4.5h)
     for (const [isoUtc, punchType] of [

@@ -5,6 +5,7 @@ const { EXAMPLE_ADMIN_PASSWORD } = require('./config');
 const { hashPassword, verifyPasswordHash, computePasswordTag } = require('./auth');
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const EMPLOYEE_PIN_PATTERN = /^\d{4}$/;
 
 const DEFAULT_SHIFT_RULES = Object.freeze({
   expectedInTime: '10:00',
@@ -45,6 +46,7 @@ function sanitizeSettingsPayload(input, current) {
   const base = current || {
     companyName: 'Daily Attendance',
     logoUrl: '',
+    employeeReportPin: '',
     ...DEFAULT_SHIFT_RULES
   };
 
@@ -122,6 +124,16 @@ function sanitizeSettingsPayload(input, current) {
     throw err;
   }
 
+  const employeeReportPin =
+    body.employeeReportPin !== undefined
+      ? String(body.employeeReportPin).trim()
+      : base.employeeReportPin || '';
+  if (employeeReportPin !== '' && !EMPLOYEE_PIN_PATTERN.test(employeeReportPin)) {
+    const err = new Error('Employee Report PIN must be exactly 4 digits (or empty to disable)');
+    err.statusCode = 400;
+    throw err;
+  }
+
   return {
     companyName,
     logoUrl,
@@ -130,7 +142,8 @@ function sanitizeSettingsPayload(input, current) {
     standardShiftMinutes,
     fullDayMinMinutes,
     halfDayMinMinutes,
-    halfDayMaxMinutes
+    halfDayMaxMinutes,
+    employeeReportPin
   };
 }
 
@@ -143,7 +156,8 @@ function mapSettingsRow(row) {
     standardShiftMinutes: Number(row.standard_shift_min),
     fullDayMinMinutes: Number(row.full_day_min_min),
     halfDayMinMinutes: Number(row.half_day_min_min),
-    halfDayMaxMinutes: Number(row.half_day_max_min)
+    halfDayMaxMinutes: Number(row.half_day_max_min),
+    employeeReportPin: String(row.employee_report_pin || '')
   };
 }
 
@@ -223,7 +237,8 @@ function createSettingsStore(db, config) {
            standard_shift_min = ?,
            full_day_min_min = ?,
            half_day_min_min = ?,
-           half_day_max_min = ?
+           half_day_max_min = ?,
+           employee_report_pin = ?
        WHERE id = 1`,
       [
         next.companyName,
@@ -233,7 +248,8 @@ function createSettingsStore(db, config) {
         next.standardShiftMinutes,
         next.fullDayMinMinutes,
         next.halfDayMinMinutes,
-        next.halfDayMaxMinutes
+        next.halfDayMaxMinutes,
+        next.employeeReportPin
       ]
     );
     return getSettings();

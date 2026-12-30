@@ -53,7 +53,23 @@ function createMockMysql() {
           { COLUMN_NAME: 'display_name' },
           { COLUMN_NAME: 'email' },
           { COLUMN_NAME: 'report_token' },
+          { COLUMN_NAME: 'access_pin' },
           { COLUMN_NAME: 'created_at' }
+        ],
+        []
+      ];
+    }
+
+    if (
+      text.startsWith(
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'company_settings'"
+      )
+    ) {
+      return [
+        [
+          { COLUMN_NAME: 'id' },
+          { COLUMN_NAME: 'company_name' },
+          { COLUMN_NAME: 'employee_report_pin' }
         ],
         []
       ];
@@ -316,7 +332,7 @@ function createMockMysql() {
     // --- ALLOWED EMPLOYEES ---
     if (
       text.startsWith(
-        'SELECT name_key, display_name, email, report_token FROM allowed_employees ORDER BY display_name ASC'
+        'SELECT name_key, display_name, email, report_token, access_pin FROM allowed_employees ORDER BY display_name ASC'
       )
     ) {
       const rows = [...tables.allowed_employees]
@@ -327,15 +343,16 @@ function createMockMysql() {
 
     if (
       text.startsWith(
-        'INSERT INTO allowed_employees (name_key, display_name, email, report_token) VALUES'
+        'INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin) VALUES'
       )
     ) {
       let affectedRows = 0;
-      for (let i = 0; i < params.length; i += 4) {
+      for (let i = 0; i < params.length; i += 5) {
         const name_key = params[i];
         const display_name = params[i + 1];
         const email = params[i + 2];
         const report_token = params[i + 3];
+        const access_pin = params[i + 4];
         const existing = tables.allowed_employees.find((e) => e.name_key === name_key);
         if (existing) {
           existing.display_name = display_name;
@@ -345,12 +362,16 @@ function createMockMysql() {
           if (!existing.report_token) {
             existing.report_token = report_token;
           }
+          if (!existing.access_pin) {
+            existing.access_pin = access_pin;
+          }
         } else {
           tables.allowed_employees.push({
             name_key,
             display_name,
             email: email || '',
             report_token: report_token || '',
+            access_pin: access_pin || '',
             created_at: new Date().toISOString()
           });
         }
@@ -361,15 +382,33 @@ function createMockMysql() {
 
     if (
       text.startsWith(
-        'UPDATE allowed_employees SET display_name = ?, email = ? WHERE name_key = ?'
+        'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ? WHERE name_key = ?'
       )
     ) {
-      const [display_name, email, name_key] = params;
+      const [display_name, email, access_pin, name_key] = params;
       let affectedRows = 0;
       for (const e of tables.allowed_employees) {
         if (e.name_key === name_key) {
           e.display_name = display_name;
           e.email = email;
+          e.access_pin = access_pin;
+          affectedRows += 1;
+        }
+      }
+      return [{ affectedRows }, []];
+    }
+
+    if (
+      text.startsWith(
+        'UPDATE allowed_employees SET report_token = ?, access_pin = ? WHERE name_key = ?'
+      )
+    ) {
+      const [report_token, access_pin, name_key] = params;
+      let affectedRows = 0;
+      for (const e of tables.allowed_employees) {
+        if (e.name_key === name_key) {
+          e.report_token = report_token;
+          e.access_pin = access_pin;
           affectedRows += 1;
         }
       }
@@ -423,6 +462,7 @@ function createMockMysql() {
           full_day_min_min,
           half_day_min_min,
           half_day_max_min,
+          employee_report_pin: '',
           admin_password_hash,
           updated_at: new Date().toISOString()
         });
@@ -450,7 +490,8 @@ function createMockMysql() {
         standard_shift_min,
         full_day_min_min,
         half_day_min_min,
-        half_day_max_min
+        half_day_max_min,
+        employee_report_pin
       ] = params;
       for (const row of tables.company_settings) {
         if (row.id === 1) {
@@ -462,6 +503,7 @@ function createMockMysql() {
           row.full_day_min_min = full_day_min_min;
           row.half_day_min_min = half_day_min_min;
           row.half_day_max_min = half_day_max_min;
+          row.employee_report_pin = employee_report_pin;
           row.updated_at = new Date().toISOString();
         }
       }

@@ -127,6 +127,18 @@
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
+            if (res.status === 403) {
+              try {
+                const raw = localStorage.getItem('qr_attendance_report_tokens');
+                if (raw) {
+                  const map = JSON.parse(raw);
+                  delete map[nameKey];
+                  localStorage.setItem('qr_attendance_report_tokens', JSON.stringify(map));
+                }
+              } catch (_e) {
+                // Ignore storage errors
+              }
+            }
             showError(data.error || 'Could not load attendance report.');
             return;
           }
