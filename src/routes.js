@@ -15,7 +15,11 @@ const {
   verifyStaticQrToken,
   verifyQrToken
 } = require('./token');
-const { getTodayDateString, computeMonthlySummary } = require('./excel');
+const {
+  normalizeEmployeeKey,
+  getTodayDateString,
+  computeMonthlySummary
+} = require('./excel');
 const {
   PUNCH_SEQUENCE,
   PUNCH_TYPES,
@@ -844,13 +848,13 @@ function createApp(config, services, options = {}) {
       }
       const body = req.body || {};
       const input = body.names !== undefined ? body.names : body.name;
-      const added = await employeeStore.addEmployees(input);
+      const added = await employeeStore.addEmployees(input, body.email);
       const employees = await employeeStore.listEmployees();
       await recordAudit(
         auditStore,
         req,
         'employee.added',
-        `Added ${added.map((e) => e.displayName).join(', ')}`
+        `Added ${added.map((e) => (e.email ? `${e.displayName} <${e.email}>` : e.displayName)).join(', ')}`
       );
       return res.status(201).json({
         ok: true,
@@ -858,6 +862,52 @@ function createApp(config, services, options = {}) {
         employees,
         allowlistActive: employees.length > 0
       });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  app.put('/api/admin/employees/:nameKey', adminAuth, async (req, res, next) => {
+    try {
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const body = req.body || {};
+      const employee = await employeeStore.updateEmployee(req.params.nameKey, {
+        displayName: body.displayName !== undefined ? body.displayName : body.name,
+        email: body.email
+      });
+      await recordAudit(
+        auditStore,
+        req,
+        'employee.updated',
+        `Updated ${employee.displayName}${employee.email ? ` <${employee.email}>` : ''}`
+      );
+      return res.json({ ok: true, employee });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/employees/:nameKey/reset-token', adminAuth, async (req, res, next) => {
+    try {
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const result = await employeeStore.resetReportToken(req.params.nameKey);
+      await recordAudit(
+        auditStore,
+        req,
+        'employee.link_reset',
+        `Reset read-only report link for ${result.nameKey}`
+      );
+      return res.json({ ok: true, ...result });
     } catch (err) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });
@@ -878,6 +928,81 @@ function createApp(config, services, options = {}) {
       if (err.statusCode) {
         return res.status(err.statusCode).json({ error: err.message });
       }
+      return next(err);
+    }
+  });
+
+  // Public (token-protected): GET /api/employee-report?e=<nameKey>&t=<reportToken>&month=YYYY-MM
+  app.get('/api/employee-report', qrLimiter, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!employeeStore) {
+        return res.status(500).json({ error: 'Employee store not configured' });
+      }
+      const nameKey = typeof req.query.e === 'string' ? req.query.e.trim() : '';
+      const token = typeof req.query.t === 'string' ? req.query.t.trim() : '';
+      const employee = await employeeStore.verifyReportAccess(nameKey, token);
+      if (!employee) {
+        return res.status(403).json({ error: 'Invalid or expired report link' });
+      }
+
+      const today = getTodayDateString(config.timezone);
+      const month =
+        typeof req.query.month === 'string' && req.query.month.trim()
+          ? req.query.month.trim()
+          : today.slice(0, 7);
+      if (!MONTH_PATTERN.test(month)) {
+        return res.status(400).json({ error: 'Invalid month format, expected YYYY-MM' });
+      }
+
+      const { monthStr, daysInMonth } = getMonthRange(month);
+      const [holidays, allRows, settings] = await Promise.all([
+        holidayStore ? holidayStore.listByMonth(monthStr) : Promise.resolve([]),
+        attendanceStore.getRows({ month: monthStr }),
+        getEffectiveSettings(settingsStore, config)
+      ]);
+      const empRows = allRows.filter((r) => normalizeEmployeeKey(r.name) === employee.nameKey);
+      const report = computeMonthlySummary({
+        monthStr,
+        daysInMonth,
+        rows: empRows,
+        holidays,
+        rules: settings
+      });
+      const summary = report.employees[0] || {
+        employeeName: employee.displayName,
+        month: monthStr,
+        daysInMonth,
+        holidaysCount: report.holidaysCount,
+        allocatedWorkingDays: report.allocatedWorkingDays,
+        fullDays: 0,
+        halfDays: 0,
+        totalWorkingDays: 0,
+        incompleteDays: 0,
+        leaveDays: report.allocatedWorkingDays,
+        lateCount: 0,
+        totalLateMinutes: 0,
+        totalExtraLessMinutes: 0
+      };
+
+      return res.json({
+        ok: true,
+        companyName: settings.companyName,
+        logoUrl: settings.logoUrl,
+        employee: {
+          nameKey: employee.nameKey,
+          displayName: employee.displayName,
+          email: employee.email
+        },
+        month: monthStr,
+        daysInMonth,
+        holidayCount: report.holidaysCount,
+        allocatedWorkingDays: report.allocatedWorkingDays,
+        summary,
+        dailyRecords: report.dailyRecords,
+        holidays
+      });
+    } catch (err) {
       return next(err);
     }
   });

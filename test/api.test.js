@@ -1265,4 +1265,113 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.ok(actions.includes('admin.password_changed'));
     assert.ok(actions.includes('admin.login_failed'));
   });
+
+  it('supports employee email, personal report_token links, reset-token, and read-only employee summary API', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+
+    const addRes = await fetch(`${baseUrl}/api/admin/employees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        names: 'Varad Upadhye <varad@company.com>\nAjay Kumar',
+        email: ''
+      })
+    });
+    assert.equal(addRes.status, 201);
+    const addJson = await addRes.json();
+    const varad = addJson.employees.find((e) => e.nameKey === 'varadupadhye');
+    assert.equal(varad.email, 'varad@company.com');
+    assert.ok(varad.reportToken);
+
+    // Edit Ajay's email via PUT
+    const editRes = await fetch(`${baseUrl}/api/admin/employees/ajaykumar`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ email: 'ajay@company.com' })
+    });
+    assert.equal(editRes.status, 200);
+    assert.equal((await editRes.json()).employee.email, 'ajay@company.com');
+
+    // Public status dropdown list must NOT expose emails or report tokens
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const tok = generateStaticQrToken(active.secret, active.id);
+    const statusJson = await (
+      await fetch(
+        `${baseUrl}/api/attendance/status?s=${encodeURIComponent(active.id)}&t=${encodeURIComponent(tok)}&d=d1`
+      )
+    ).json();
+    assert.deepEqual(statusJson.employees, ['Ajay Kumar', 'Varad Upadhye']);
+
+    // Record sequential punches for Varad on 2026-12-24 (8h) and Ajay (4.5h)
+    for (const [isoUtc, punchType] of [
+      ['2026-12-24T04:30:00.000Z', 'in-time'],
+      ['2026-12-24T07:30:00.000Z', 'lunch-out-time'],
+      ['2026-12-24T08:30:00.000Z', 'lunch-in-time'],
+      ['2026-12-24T13:30:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Varad Upadhye',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'dev-rpt-v',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
+    await ctx.attendanceStore.appendAttendanceIfAllowed({
+      name: 'Ajay Kumar',
+      punchType: 'in-time',
+      lat: 28.6139,
+      lng: 77.209,
+      distanceMeters: 10,
+      accuracy: 10,
+      deviceId: 'dev-rpt-a',
+      sessionId: active.id,
+      timestamp: Date.parse('2026-12-24T05:00:00.000Z')
+    });
+
+    // Invalid or coworker token is rejected
+    const badReport = await fetch(
+      `${baseUrl}/api/employee-report?e=varadupadhye&t=badtoken&month=2026-12`
+    );
+    assert.equal(badReport.status, 403);
+
+    // Valid token returns ONLY Varad's summary & daily records (no Ajay rows)
+    const goodReportRes = await fetch(
+      `${baseUrl}/api/employee-report?e=varadupadhye&t=${encodeURIComponent(varad.reportToken)}&month=2026-12`
+    );
+    assert.equal(goodReportRes.status, 200);
+    const goodReport = await goodReportRes.json();
+    assert.equal(goodReport.employee.displayName, 'Varad Upadhye');
+    assert.equal(goodReport.summary.totalWorkingDays, 1);
+    assert.equal(goodReport.summary.leaveDays, 30);
+    assert.equal(goodReport.dailyRecords.length, 1);
+    assert.equal(goodReport.dailyRecords[0].employeeName, 'Varad Upadhye');
+
+    // Resetting token invalidates old link and activates new link
+    const resetRes = await fetch(
+      `${baseUrl}/api/admin/employees/varadupadhye/reset-token`,
+      { method: 'POST', headers: { cookie } }
+    );
+    assert.equal(resetRes.status, 200);
+    const { reportToken: nextToken } = await resetRes.json();
+    assert.notEqual(nextToken, varad.reportToken);
+
+    const oldLinkAfterReset = await fetch(
+      `${baseUrl}/api/employee-report?e=varadupadhye&t=${encodeURIComponent(varad.reportToken)}&month=2026-12`
+    );
+    assert.equal(oldLinkAfterReset.status, 403);
+
+    const newLinkAfterReset = await fetch(
+      `${baseUrl}/api/employee-report?e=varadupadhye&t=${encodeURIComponent(nextToken)}&month=2026-12`
+    );
+    assert.equal(newLinkAfterReset.status, 200);
+  });
 });

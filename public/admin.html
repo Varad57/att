@@ -129,17 +129,28 @@
           <span id="employees-count-badge" class="badge">All names allowed (0 added)</span>
         </div>
         <p class="muted" style="margin-bottom: 10px;">
-          Enter specific employee names (comma or new-line separated). Matching ignores uppercase/lowercase and spaces (for example, <strong>varadupadhye</strong> matches <strong>Varad Upadhye</strong>). Once at least 1 name is added, only these names can mark attendance.
+          Enter specific employee names (e.g. <strong>Varad Upadhye</strong> or <strong>Varad Upadhye &lt;varad@company.com&gt;</strong>, comma or new-line separated) or use the separate Name + Email fields. Matching ignores uppercase/lowercase and spaces.
         </p>
         <form id="employee-form" style="margin-bottom: 14px;">
-          <div class="field">
-            <label for="employee-names-input">Add Employee Name(s)</label>
-            <textarea
-              id="employee-names-input"
-              rows="2"
-              placeholder="e.g. Varad Upadhye, Ajay, Deepali Gotadke"
-              required
-            ></textarea>
+          <div class="form-grid">
+            <div class="field">
+              <label for="employee-names-input">Employee Name(s)</label>
+              <textarea
+                id="employee-names-input"
+                rows="2"
+                placeholder="e.g. Varad Upadhye or Varad Upadhye <varad@company.com>"
+                required
+              ></textarea>
+            </div>
+            <div class="field">
+              <label for="employee-email-input">Email (optional, for single entry)</label>
+              <input
+                id="employee-email-input"
+                type="email"
+                maxlength="160"
+                placeholder="e.g. varad@company.com"
+              >
+            </div>
           </div>
           <button id="add-employees-btn" type="submit" class="btn btn-primary">Add Employee(s)</button>
         </form>
@@ -148,8 +159,8 @@
             <thead>
               <tr>
                 <th>Allowed Name</th>
-                <th>Match Key (No Case / Spaces)</th>
-                <th>Action</th>
+                <th>Email</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="employees-tbody">
@@ -402,6 +413,7 @@
 
       const employeeForm = document.getElementById('employee-form');
       const employeeNamesInput = document.getElementById('employee-names-input');
+      const employeeEmailInput = document.getElementById('employee-email-input');
       const addEmployeesBtn = document.getElementById('add-employees-btn');
       const employeesCountBadge = document.getElementById('employees-count-badge');
       const employeesTbody = document.getElementById('employees-tbody');
@@ -992,6 +1004,28 @@
         }
       }
 
+      function makeSmallButton(text, handler) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-secondary';
+        btn.style.minHeight = '32px';
+        btn.style.padding = '4px 10px';
+        btn.style.fontSize = '0.82rem';
+        btn.textContent = text;
+        btn.addEventListener('click', handler);
+        return btn;
+      }
+
+      function buildEmployeeReportUrl(emp) {
+        return new URL(
+          'report.html?e=' +
+            encodeURIComponent(emp.nameKey) +
+            '&t=' +
+            encodeURIComponent(emp.reportToken || ''),
+          window.location.href
+        ).href;
+      }
+
       function renderEmployees(data) {
         const list = (data && data.employees) || [];
         employeesCountBadge.textContent =
@@ -1015,26 +1049,98 @@
           const tr = document.createElement('tr');
 
           const nameTd = document.createElement('td');
-          nameTd.textContent = emp.displayName;
+          const nameStrong = document.createElement('strong');
+          nameStrong.textContent = emp.displayName;
+          const keySmall = document.createElement('div');
+          keySmall.className = 'muted';
+          keySmall.style.fontSize = '0.78rem';
+          keySmall.textContent = emp.nameKey;
+          nameTd.appendChild(nameStrong);
+          nameTd.appendChild(keySmall);
           tr.appendChild(nameTd);
 
-          const keyTd = document.createElement('td');
-          keyTd.textContent = emp.nameKey;
-          tr.appendChild(keyTd);
+          const emailTd = document.createElement('td');
+          emailTd.textContent = emp.email || '—';
+          tr.appendChild(emailTd);
 
           const actionTd = document.createElement('td');
-          const removeBtn = document.createElement('button');
-          removeBtn.type = 'button';
-          removeBtn.className = 'btn btn-secondary';
-          removeBtn.style.minHeight = '32px';
-          removeBtn.style.padding = '4px 10px';
-          removeBtn.style.fontSize = '0.85rem';
-          removeBtn.textContent = 'Remove';
-          removeBtn.addEventListener('click', () => removeEmployee(emp.nameKey, emp.displayName));
-          actionTd.appendChild(removeBtn);
+          const rowActions = document.createElement('div');
+          rowActions.className = 'actions-row';
+          rowActions.style.gap = '6px';
+
+          rowActions.appendChild(
+            makeSmallButton('Edit Email', () => editEmployeeEmail(emp))
+          );
+          rowActions.appendChild(
+            makeSmallButton('Copy Report Link', () => copyEmployeeReportLink(emp))
+          );
+          rowActions.appendChild(
+            makeSmallButton('Reset Link', () => resetEmployeeReportLink(emp))
+          );
+          rowActions.appendChild(
+            makeSmallButton('Remove', () => removeEmployee(emp.nameKey, emp.displayName))
+          );
+
+          actionTd.appendChild(rowActions);
           tr.appendChild(actionTd);
 
           employeesTbody.appendChild(tr);
+        }
+      }
+
+      async function copyEmployeeReportLink(emp) {
+        const url = buildEmployeeReportUrl(emp);
+        try {
+          await navigator.clipboard.writeText(url);
+          showDashSuccess('Copied read-only report link for "' + emp.displayName + '".');
+        } catch (_err) {
+          window.prompt('Copy read-only report link for ' + emp.displayName + ':', url);
+        }
+      }
+
+      async function editEmployeeEmail(emp) {
+        const nextEmail = window.prompt(
+          'Enter email for ' + emp.displayName + ' (leave blank to clear):',
+          emp.email || ''
+        );
+        if (nextEmail === null) return;
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('api/admin/employees/' + encodeURIComponent(emp.nameKey), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: nextEmail.trim() })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not update email');
+            return;
+          }
+          showDashSuccess('Updated email for "' + emp.displayName + '".');
+          await Promise.all([refreshEmployees(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while updating email');
+        }
+      }
+
+      async function resetEmployeeReportLink(emp) {
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch(
+            'api/admin/employees/' + encodeURIComponent(emp.nameKey) + '/reset-token',
+            { method: 'POST' }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not reset report link');
+            return;
+          }
+          showDashSuccess('Reset report link for "' + emp.displayName + '". Previous link no longer works.');
+          await Promise.all([refreshEmployees(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while resetting report link');
         }
       }
 
@@ -1066,7 +1172,7 @@
             return;
           }
           showDashSuccess('Removed "' + displayName + '" from allowed employees.');
-          await refreshEmployees();
+          await Promise.all([refreshEmployees(), refreshAuditLogs()]);
         } catch (_err) {
           showDashError('Network error while removing employee');
         }
@@ -1075,6 +1181,7 @@
       employeeForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const raw = employeeNamesInput.value.trim();
+        const emailVal = employeeEmailInput.value.trim();
         if (!raw) return;
         showDashError('');
         showDashSuccess('');
@@ -1083,7 +1190,7 @@
           const res = await fetch('api/admin/employees', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ names: raw })
+            body: JSON.stringify({ names: raw, email: emailVal })
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -1091,9 +1198,11 @@
             return;
           }
           employeeNamesInput.value = '';
+          employeeEmailInput.value = '';
           const addedCount = (data.added && data.added.length) || 0;
           showDashSuccess('Saved ' + addedCount + ' employee name(s) to allowlist.');
           renderEmployees(data);
+          await refreshAuditLogs();
         } catch (_err) {
           showDashError('Network error while saving employee names');
         } finally {

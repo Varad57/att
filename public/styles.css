@@ -137,6 +137,7 @@ p {
 .field input[type="month"],
 .field input[type="time"],
 .field input[type="url"],
+.field input[type="email"],
 .field textarea,
 .field select {
   width: 100%;
@@ -491,4 +492,31 @@ th {
 
 .brand-logo-left {
   margin: 0 0 8px;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.stat-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.stat-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.stat-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text);
 }

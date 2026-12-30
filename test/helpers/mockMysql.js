@@ -42,6 +42,27 @@ function createMockMysql() {
       return [{ warningStatus: 0 }, []];
     }
 
+    if (
+      text.startsWith(
+        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'allowed_employees'"
+      )
+    ) {
+      return [
+        [
+          { COLUMN_NAME: 'name_key' },
+          { COLUMN_NAME: 'display_name' },
+          { COLUMN_NAME: 'email' },
+          { COLUMN_NAME: 'report_token' },
+          { COLUMN_NAME: 'created_at' }
+        ],
+        []
+      ];
+    }
+
+    if (/^ALTER TABLE /i.test(text)) {
+      return [{ warningStatus: 0 }, []];
+    }
+
     if (/^SELECT 1$/i.test(text)) {
       return [[{ 1: 1 }], []];
     }
@@ -293,29 +314,76 @@ function createMockMysql() {
     }
 
     // --- ALLOWED EMPLOYEES ---
-    if (text.startsWith('SELECT name_key, display_name FROM allowed_employees ORDER BY display_name ASC')) {
+    if (
+      text.startsWith(
+        'SELECT name_key, display_name, email, report_token FROM allowed_employees ORDER BY display_name ASC'
+      )
+    ) {
       const rows = [...tables.allowed_employees]
         .sort((a, b) => a.display_name.localeCompare(b.display_name))
         .map(cloneRow);
       return [rows, []];
     }
 
-    if (text.startsWith('INSERT INTO allowed_employees (name_key, display_name) VALUES')) {
+    if (
+      text.startsWith(
+        'INSERT INTO allowed_employees (name_key, display_name, email, report_token) VALUES'
+      )
+    ) {
       let affectedRows = 0;
-      for (let i = 0; i < params.length; i += 2) {
+      for (let i = 0; i < params.length; i += 4) {
         const name_key = params[i];
         const display_name = params[i + 1];
+        const email = params[i + 2];
+        const report_token = params[i + 3];
         const existing = tables.allowed_employees.find((e) => e.name_key === name_key);
         if (existing) {
           existing.display_name = display_name;
+          if (email) {
+            existing.email = email;
+          }
+          if (!existing.report_token) {
+            existing.report_token = report_token;
+          }
         } else {
           tables.allowed_employees.push({
             name_key,
             display_name,
+            email: email || '',
+            report_token: report_token || '',
             created_at: new Date().toISOString()
           });
         }
         affectedRows += 1;
+      }
+      return [{ affectedRows }, []];
+    }
+
+    if (
+      text.startsWith(
+        'UPDATE allowed_employees SET display_name = ?, email = ? WHERE name_key = ?'
+      )
+    ) {
+      const [display_name, email, name_key] = params;
+      let affectedRows = 0;
+      for (const e of tables.allowed_employees) {
+        if (e.name_key === name_key) {
+          e.display_name = display_name;
+          e.email = email;
+          affectedRows += 1;
+        }
+      }
+      return [{ affectedRows }, []];
+    }
+
+    if (text.startsWith('UPDATE allowed_employees SET report_token = ? WHERE name_key = ?')) {
+      const [report_token, name_key] = params;
+      let affectedRows = 0;
+      for (const e of tables.allowed_employees) {
+        if (e.name_key === name_key) {
+          e.report_token = report_token;
+          affectedRows += 1;
+        }
       }
       return [{ affectedRows }, []];
     }

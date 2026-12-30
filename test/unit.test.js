@@ -718,6 +718,41 @@ describe('monthly holidays and employee working summary', () => {
     await empStore.removeEmployee('Ajay Kumar');
     assert.equal((await empStore.resolveSubmittedName('ajaykumar')).allowed, false);
 
+    // Parses "Name <email>" and separate (name, email), validates emails, preserves & resets report_token
+    await empStore.addEmployees('Priya Nair <PRIYA@COMPANY.COM>');
+    await empStore.addEmployees('Rohan Verma', 'rohan@company.com');
+    const withEmails = await empStore.listEmployees();
+    const priya = withEmails.find((e) => e.nameKey === 'priyanair');
+    const rohan = withEmails.find((e) => e.nameKey === 'rohanverma');
+    assert.equal(priya.email, 'priya@company.com');
+    assert.equal(rohan.email, 'rohan@company.com');
+    assert.equal(priya.reportToken.length, 48);
+
+    // Updating displayName without email preserves existing email and reportToken
+    await empStore.addEmployees('Priya Nair');
+    const afterReAdd = (await empStore.listEmployees()).find((e) => e.nameKey === 'priyanair');
+    assert.equal(afterReAdd.email, 'priya@company.com');
+    assert.equal(afterReAdd.reportToken, priya.reportToken);
+
+    // Explicit edit can update or clear email; invalid email rejected
+    await assert.rejects(
+      () => empStore.addEmployees('Bad Email <not-an-email>'),
+      (err) => err.statusCode === 400
+    );
+    await empStore.updateEmployee('priyanair', { email: 'priya.n@company.com' });
+    assert.equal(
+      (await empStore.listEmployees()).find((e) => e.nameKey === 'priyanair').email,
+      'priya.n@company.com'
+    );
+
+    // Report token verification and reset
+    assert.ok(await empStore.verifyReportAccess('priyanair', priya.reportToken));
+    assert.equal(await empStore.verifyReportAccess('priyanair', 'wrong-token'), null);
+    const resetRes = await empStore.resetReportToken('priyanair');
+    assert.notEqual(resetRes.reportToken, priya.reportToken);
+    assert.equal(await empStore.verifyReportAccess('priyanair', priya.reportToken), null);
+    assert.ok(await empStore.verifyReportAccess('priyanair', resetRes.reportToken));
+
     // Schema initialization runs idempotently once per db pool
     const schemaCallsBefore = db.getSchemaRuns();
     assert.equal(schemaCallsBefore, 0);

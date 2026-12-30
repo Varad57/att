@@ -61,6 +61,22 @@ function ensureSchema(db) {
     for (const stmt of statements) {
       await db.query(stmt);
     }
+
+    // Backfill Phase 2.5 columns for existing allowed_employees tables safely on MySQL 8 & MariaDB
+    const [cols] = await db.query(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'allowed_employees'"
+    );
+    const colNames = new Set((cols || []).map((c) => String(c.COLUMN_NAME).toLowerCase()));
+    if (!colNames.has('email')) {
+      await db.query(
+        "ALTER TABLE allowed_employees ADD COLUMN email VARCHAR(160) NOT NULL DEFAULT ''"
+      );
+    }
+    if (!colNames.has('report_token')) {
+      await db.query(
+        "ALTER TABLE allowed_employees ADD COLUMN report_token VARCHAR(64) NOT NULL DEFAULT ''"
+      );
+    }
   })();
 
   const tracked = run.catch((err) => {
