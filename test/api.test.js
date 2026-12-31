@@ -1846,4 +1846,325 @@ describe('QR and attendance API (MySQL-backed)', () => {
     const afterDel = await (await fetch(`${baseUrl}/api/admin/queries`, { headers: { cookie } })).json();
     assert.equal(afterDel.queries.length, 0);
   });
+
+  it('simulates full 2 months (Nov + Dec) with all edge cases, Extra/Less, carry-forward, salary deduction, and Salary Sheet Excel', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+
+    // 1. Configure all 4 employees with different salaries
+    const employeesToAdd = [
+      { name: 'Aarav Sharma', monthlySalary: 24000 }, // 120/hr on 200h
+      { name: 'Priya Nair', monthlySalary: 20000 },   // 100/hr on 200h
+      { name: 'Rohan Verma', monthlySalary: 15000 },  // 75/hr on 200h
+      { name: 'Zero Attendance', monthlySalary: 18000 } // 90/hr on 200h
+    ];
+    for (const emp of employeesToAdd) {
+      const addRes = await fetch(`${baseUrl}/api/admin/employees`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify(emp)
+      });
+      assert.equal(addRes.status, 201);
+    }
+
+    // 2. Mark holidays for BOTH months -> both months have 25 allocated days (200h)
+    // Nov 2026: 30 days - 5 Sundays (1, 8, 15, 22, 29) = 25 allocated days
+    await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-11' })
+    });
+    // Dec 2026: 31 days - 4 Sundays (6, 13, 20, 27) - 2 Holidays (25, 31) = 25 allocated days
+    await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-12' })
+    });
+    for (const [date, label] of [
+      ['2026-12-25', 'Christmas'],
+      ['2026-12-31', 'Year End']
+    ]) {
+      await fetch(`${baseUrl}/api/admin/holidays`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ date, label })
+      });
+    }
+
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+
+    async function punchDay(name, dateStr, devKey, punches) {
+      for (const [punchType, hhmm, dayMode] of punches) {
+        const res = await ctx.attendanceStore.appendAttendanceIfAllowed({
+          name,
+          punchType,
+          dayMode: dayMode || 'full',
+          lat: 28.6139,
+          lng: 77.209,
+          distanceMeters: 8,
+          accuracy: 10,
+          deviceId: devKey,
+          sessionId: active.id,
+          timestamp: Date.parse(`${dateStr}T${hhmm}:00+05:30`)
+        });
+        assert.ok(res.row, `${name} ${dateStr} ${punchType}`);
+        assert.equal(Boolean(res.duplicateType), false, `${name} ${dateStr} ${punchType}`);
+        assert.equal(Boolean(res.duplicateName), false, `${name} ${dateStr} ${punchType}`);
+        assert.equal(Boolean(res.dayCompleted), false, `${name} ${dateStr} ${punchType}`);
+      }
+    }
+
+    const novHolidays = new Set(['2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22', '2026-11-29']);
+    const novWorkDates = [];
+    for (let d = 1; d <= 30; d += 1) {
+      const ds = `2026-11-${String(d).padStart(2, '0')}`;
+      if (!novHolidays.has(ds)) novWorkDates.push(ds);
+    }
+    assert.equal(novWorkDates.length, 25);
+
+    const decHolidays = new Set([
+      '2026-12-06',
+      '2026-12-13',
+      '2026-12-20',
+      '2026-12-25',
+      '2026-12-27',
+      '2026-12-31'
+    ]);
+    const decWorkDates = [];
+    for (let d = 1; d <= 31; d += 1) {
+      const ds = `2026-12-${String(d).padStart(2, '0')}`;
+      if (!decHolidays.has(ds)) decWorkDates.push(ds);
+    }
+    assert.equal(decWorkDates.length, 25);
+
+    // --- MONTH 1 (2026-11) DATA ---
+    // Aarav: 24 days x 8h (exact) + 1 day x 10h (+120m extra) => Net +120m carried to Dec, Rs 24,000 payable
+    for (let i = 0; i < novWorkDates.length; i += 1) {
+      const outTime = i === 0 ? '21:00' : '19:00';
+      await punchDay('Aarav Sharma', novWorkDates[i], 'm-aarav', [
+        ['in-time', '10:00'],
+        ['lunch-out-time', '13:00'],
+        ['lunch-in-time', '14:00'],
+        ['out-time', outTime]
+      ]);
+    }
+
+    // Priya:
+    // Day 0: 10:15 -> 13:00 -> 13:30 (early clamp to 14:00) -> 19:15 = 8h00m Full Day, 15m morning late, 0 extra
+    await punchDay('Priya Nair', novWorkDates[0], 'm-priya', [
+      ['in-time', '10:15'],
+      ['lunch-out-time', '13:00'],
+      ['lunch-in-time', '13:30'],
+      ['out-time', '19:15']
+    ]);
+    // Day 1: 10:00 -> 13:00 -> 14:20 (80m lunch -> 20m lunch late) -> 19:00 = 7h40m Full Day, -20m less
+    await punchDay('Priya Nair', novWorkDates[1], 'm-priya', [
+      ['in-time', '10:00'],
+      ['lunch-out-time', '13:00'],
+      ['lunch-in-time', '14:20'],
+      ['out-time', '19:00']
+    ]);
+    // Day 2: 10:10 -> 13:00 -> 14:15 -> 18:45 = 7h20m (<7h30m) Incomplete Day (0 day credit, 0 extra/less), 10+15=25m late
+    await punchDay('Priya Nair', novWorkDates[2], 'm-priya', [
+      ['in-time', '10:10'],
+      ['lunch-out-time', '13:00'],
+      ['lunch-in-time', '14:15'],
+      ['out-time', '18:45']
+    ]);
+    // Day 3: Afternoon Half Day 14:00 -> 18:30 (half mode) = 4h30m Half Day, 0 late (2pm+ cutoff), +30m extra
+    await punchDay('Priya Nair', novWorkDates[3], 'm-priya', [
+      ['in-time', '14:00', 'half'],
+      ['out-time', '18:30', 'half']
+    ]);
+    // Days 4..23 (20 days): 8h exact; Day 24: Leave
+    for (let i = 4; i < 24; i += 1) {
+      await punchDay('Priya Nair', novWorkDates[i], 'm-priya', [
+        ['in-time', '10:00'],
+        ['lunch-out-time', '13:00'],
+        ['lunch-in-time', '14:00'],
+        ['out-time', '19:00']
+      ]);
+    }
+
+    // Rohan: 1 Morning Half Day (4h00m exact, 0 extra)
+    await punchDay('Rohan Verma', novWorkDates[0], 'm-rohan', [
+      ['in-time', '10:00', 'half'],
+      ['out-time', '14:00', 'half']
+    ]);
+
+    // Verify Month 1 API & Carry-Forward Save
+    const novRes = await fetch(`${baseUrl}/api/admin/holidays?month=2026-11`, {
+      headers: { cookie }
+    });
+    assert.equal(novRes.status, 200);
+    const novData = await novRes.json();
+    assert.equal(novData.allocatedWorkingDays, 25);
+    assert.equal(novData.allocatedWorkingHours, 200);
+    assert.equal(novData.employees.length, 4);
+
+    const byNov = new Map(novData.employees.map((e) => [e.employeeName, e]));
+    assert.equal(byNov.get('Aarav Sharma').totalWorkingDays, 25);
+    assert.equal(byNov.get('Aarav Sharma').leaveDays, 0);
+    assert.equal(byNov.get('Aarav Sharma').totalWorkingHoursFormatted, '202h 00m');
+    assert.equal(byNov.get('Aarav Sharma').hourlyRate, 120);
+    assert.equal(byNov.get('Aarav Sharma').netExtraLessMinutes, 120);
+    assert.equal(byNov.get('Aarav Sharma').extraLessAmount, 240);
+    assert.equal(byNov.get('Aarav Sharma').salaryDeduction, 0);
+    assert.equal(byNov.get('Aarav Sharma').carryNextMinutes, 120);
+    assert.equal(byNov.get('Aarav Sharma').netPayableSalary, 24000);
+
+    assert.equal(byNov.get('Priya Nair').fullDays, 22);
+    assert.equal(byNov.get('Priya Nair').halfDays, 1);
+    assert.equal(byNov.get('Priya Nair').incompleteDays, 1);
+    assert.equal(byNov.get('Priya Nair').totalWorkingDays, 22.5);
+    assert.equal(byNov.get('Priya Nair').leaveDays, 2.5);
+    assert.equal(byNov.get('Priya Nair').lateCount, 3);
+    assert.equal(byNov.get('Priya Nair').totalLateMinutes, 60);
+    assert.equal(byNov.get('Priya Nair').netExtraLessMinutes, 10);
+    assert.equal(byNov.get('Priya Nair').salaryDeduction, 0);
+    assert.equal(byNov.get('Priya Nair').carryNextMinutes, 10);
+    assert.equal(byNov.get('Priya Nair').netPayableSalary, 18000);
+
+    assert.equal(byNov.get('Rohan Verma').totalWorkingDays, 0.5);
+    assert.equal(byNov.get('Rohan Verma').leaveDays, 24.5);
+    assert.equal(byNov.get('Rohan Verma').hourlyRate, 75);
+    assert.equal(byNov.get('Rohan Verma').netPayableSalary, 300);
+
+    assert.equal(byNov.get('Zero Attendance').totalWorkingDays, 0);
+    assert.equal(byNov.get('Zero Attendance').leaveDays, 25);
+    assert.equal(byNov.get('Zero Attendance').netPayableSalary, 0);
+
+    // --- MONTH 2 (2026-12) DATA ---
+    // Aarav: 22 days x 8h + 2 days x 7.5h (-60m) + 1 Half Day x 4.5h (+30m) = -30m current
+    // Combined with +120m Nov carry => Net +90m, Deduction = 0, Base = 24.5 * 8 * 120 = 23,520
+    for (let i = 0; i < 22; i += 1) {
+      await punchDay('Aarav Sharma', decWorkDates[i], 'm-aarav', [
+        ['in-time', '10:00'],
+        ['lunch-out-time', '13:00'],
+        ['lunch-in-time', '14:00'],
+        ['out-time', '19:00']
+      ]);
+    }
+    for (const ds of [decWorkDates[22], decWorkDates[23]]) {
+      await punchDay('Aarav Sharma', ds, 'm-aarav', [
+        ['in-time', '10:00'],
+        ['lunch-out-time', '13:00'],
+        ['lunch-in-time', '14:00'],
+        ['out-time', '18:30']
+      ]);
+    }
+    await punchDay('Aarav Sharma', decWorkDates[24], 'm-aarav', [
+      ['in-time', '10:00', 'half'],
+      ['out-time', '14:30', 'half']
+    ]);
+
+    // Priya: All 25 days short by -30m (7h30m each) => -750m current + 10m Nov carry = -740m net
+    // Deduction = 740/60 * 100 = 1233.33, Payable = 20000 - 1233.33 = 18766.67, CarryNext = 0
+    for (let i = 0; i < decWorkDates.length; i += 1) {
+      await punchDay('Priya Nair', decWorkDates[i], 'm-priya', [
+        ['in-time', '10:00'],
+        ['lunch-out-time', '13:00'],
+        ['lunch-in-time', '14:00'],
+        ['out-time', '18:30']
+      ]);
+    }
+
+    // Rohan: 1 Full Day short by -30m => Base 600, Deduction = 37.50, Payable = 562.50 + raises query
+    await punchDay('Rohan Verma', decWorkDates[0], 'm-rohan', [
+      ['in-time', '10:00'],
+      ['lunch-out-time', '13:00'],
+      ['lunch-in-time', '14:00'],
+      ['out-time', '18:30']
+    ]);
+    const tok = generateStaticQrToken(active.secret, active.id);
+    const qRes = await fetch(`${baseUrl}/api/queries`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Rohan Verma',
+        message: 'Check my December deduction calculation'
+      })
+    });
+    assert.equal(qRes.status, 201);
+
+    // Verify Month 2 API & Salary Sheet Excel
+    const decRes = await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(decRes.status, 200);
+    const decData = await decRes.json();
+    const byDec = new Map(decData.employees.map((e) => [e.employeeName, e]));
+
+    assert.equal(byDec.get('Aarav Sharma').totalWorkingDays, 24.5);
+    assert.equal(byDec.get('Aarav Sharma').totalWorkingHoursFormatted, '195h 30m');
+    assert.equal(byDec.get('Aarav Sharma').prevCarryMinutes, 120);
+    assert.equal(byDec.get('Aarav Sharma').totalExtraLessMinutes, -30);
+    assert.equal(byDec.get('Aarav Sharma').netExtraLessMinutes, 90);
+    assert.equal(byDec.get('Aarav Sharma').salaryDeduction, 0);
+    assert.equal(byDec.get('Aarav Sharma').carryNextMinutes, 90);
+    assert.equal(byDec.get('Aarav Sharma').netPayableSalary, 23520);
+
+    assert.equal(byDec.get('Priya Nair').totalWorkingDays, 25);
+    assert.equal(byDec.get('Priya Nair').leaveDays, 0);
+    assert.equal(byDec.get('Priya Nair').totalWorkingHoursFormatted, '187h 30m');
+    assert.equal(byDec.get('Priya Nair').prevCarryMinutes, 10);
+    assert.equal(byDec.get('Priya Nair').totalExtraLessMinutes, -750);
+    assert.equal(byDec.get('Priya Nair').netExtraLessMinutes, -740);
+    assert.equal(byDec.get('Priya Nair').extraLessAmount, -1233.33);
+    assert.equal(byDec.get('Priya Nair').salaryDeduction, 1233.33);
+    assert.equal(byDec.get('Priya Nair').carryNextMinutes, 0);
+    assert.equal(byDec.get('Priya Nair').netPayableSalary, 18766.67);
+
+    assert.equal(byDec.get('Rohan Verma').totalWorkingDays, 1);
+    assert.equal(byDec.get('Rohan Verma').salaryDeduction, 37.5);
+    assert.equal(byDec.get('Rohan Verma').netPayableSalary, 562.5);
+
+    assert.equal(byDec.get('Zero Attendance').totalWorkingDays, 0);
+    assert.equal(byDec.get('Zero Attendance').leaveDays, 25);
+    assert.equal(byDec.get('Zero Attendance').netPayableSalary, 0);
+
+    // Export Month 2 Excel and inspect all worksheets
+    const expRes = await fetch(`${baseUrl}/api/admin/export?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(expRes.status, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await expRes.arrayBuffer()));
+    const salaryWs = wb.getWorksheet('Salary Sheet');
+    const summaryWs = wb.getWorksheet('Monthly Summary');
+    const dailyWs = wb.getWorksheet('Daily Log');
+    assert.ok(salaryWs);
+    assert.ok(summaryWs);
+    assert.ok(dailyWs);
+    assert.equal(salaryWs.rowCount, 5); // header + 4 employees
+    // Alphabetical order: Aarav Sharma (2), Priya Nair (3), Rohan Verma (4), Zero Attendance (5)
+    assert.equal(salaryWs.getRow(2).getCell(1).value, 'Aarav Sharma');
+    assert.equal(salaryWs.getRow(2).getCell(9).value, '+1h 30m (+90m)');
+    assert.equal(salaryWs.getRow(2).getCell(13).value, 23520);
+
+    assert.equal(salaryWs.getRow(3).getCell(1).value, 'Priya Nair');
+    assert.equal(salaryWs.getRow(3).getCell(7).value, '+0h 10m (+10m)');
+    assert.equal(salaryWs.getRow(3).getCell(8).value, '-12h 30m (-750m)');
+    assert.equal(salaryWs.getRow(3).getCell(9).value, '-12h 20m (-740m)');
+    assert.equal(salaryWs.getRow(3).getCell(12).value, 1233.33);
+    assert.equal(salaryWs.getRow(3).getCell(13).value, 18766.67);
+
+    assert.equal(salaryWs.getRow(4).getCell(1).value, 'Rohan Verma');
+    assert.equal(salaryWs.getRow(4).getCell(12).value, 37.5);
+    assert.equal(salaryWs.getRow(4).getCell(13).value, 562.5);
+
+    assert.equal(salaryWs.getRow(5).getCell(1).value, 'Zero Attendance');
+    assert.equal(salaryWs.getRow(5).getCell(5).value, '0h 00m');
+    assert.equal(salaryWs.getRow(5).getCell(13).value, 0);
+
+    // Verify Admin Query count in Dashboard
+    const adminQueries = await (await fetch(`${baseUrl}/api/admin/queries`, { headers: { cookie } })).json();
+    assert.equal(adminQueries.pendingCount, 1);
+    assert.equal(adminQueries.queries[0].employeeName, 'Rohan Verma');
+  });
 });
