@@ -44,6 +44,10 @@
             <div class="stat-label">Extra / Less</div>
             <div id="stat-extra" class="stat-value">0h 00m</div>
           </div>
+          <div class="stat-box">
+            <div class="stat-label">Late Count (min)</div>
+            <div id="stat-late" class="stat-value">0 (0m)</div>
+          </div>
         </div>
 
         <h2 style="margin-top: 8px;">Daily Attendance Log (Read-Only)</h2>
@@ -56,6 +60,7 @@
                 <th>Lunch Out</th>
                 <th>Lunch In</th>
                 <th>Out</th>
+                <th>Late (min)</th>
                 <th>Worked Time</th>
                 <th>Extra / Less</th>
                 <th>Status</th>
@@ -63,7 +68,7 @@
             </thead>
             <tbody id="daily-tbody">
               <tr>
-                <td colspan="8" class="muted">No attendance records for this month.</td>
+                <td colspan="9" class="muted">No attendance records for this month.</td>
               </tr>
             </tbody>
           </table>
@@ -91,6 +96,7 @@
       const statLeaves = document.getElementById('stat-leaves');
       const statBreakdown = document.getElementById('stat-breakdown');
       const statExtra = document.getElementById('stat-extra');
+      const statLate = document.getElementById('stat-late');
       const dailyTbody = document.getElementById('daily-tbody');
 
       brandLogoEl.addEventListener('error', () => {
@@ -159,13 +165,14 @@
           statBreakdown.textContent = s.fullDays + ' / ' + s.halfDays;
           statExtra.textContent =
             s.totalExtraLessFormatted || (formatSigned(s.totalExtraLessMinutes) + ' min');
+          statLate.textContent = s.lateCount + ' (' + s.totalLateMinutes + 'm)';
 
           dailyTbody.innerHTML = '';
           const rows = data.dailyRecords || [];
           if (rows.length === 0) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 8;
+            td.colSpan = 9;
             td.className = 'muted';
             td.textContent = 'No attendance punches recorded for ' + data.month + '.';
             tr.appendChild(td);
@@ -179,6 +186,7 @@
                 rec.lunchOutTime || '-',
                 rec.lunchInTime || '-',
                 rec.outTime || '-',
+                String(rec.lateMinutes),
                 rec.workedFormatted || String(rec.workedHours),
                 rec.extraLessFormatted || (formatSigned(rec.extraLessMinutes) + 'm'),
                 rec.dayStatus

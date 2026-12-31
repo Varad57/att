@@ -562,6 +562,8 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(report.employees[0].halfDays, 0);
     assert.equal(report.employees[0].totalWorkingDays, 1);
     assert.equal(report.employees[0].leaveDays, 25);
+    assert.equal(report.employees[0].lateCount, 0);
+    assert.equal(report.employees[0].totalLateMinutes, 0);
     assert.equal(report.employees[0].totalExtraLessMinutes, 15);
     assert.equal(report.employees[0].totalExtraLessFormatted, '+0h 15m (+15m)');
 
@@ -570,6 +572,8 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(report.employees[1].halfDays, 1);
     assert.equal(report.employees[1].totalWorkingDays, 1.5);
     assert.equal(report.employees[1].leaveDays, 24.5);
+    assert.equal(report.employees[1].lateCount, 1);
+    assert.equal(report.employees[1].totalLateMinutes, 15);
     assert.equal(report.employees[1].totalExtraLessMinutes, 60);
     assert.equal(report.employees[1].totalExtraLessFormatted, '+1h 00m (+60m)');
 
@@ -586,10 +590,12 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(summaryWs.rowCount, 3);
     assert.equal(summaryWs.getRow(2).getCell(1).value, 'Ajay');
     assert.equal(summaryWs.getRow(2).getCell(8).value, 1);
-    assert.equal(summaryWs.getRow(2).getCell(11).value, '+0h 15m (+15m)');
+    assert.equal(summaryWs.getRow(2).getCell(13).value, '+0h 15m (+15m)');
     assert.equal(summaryWs.getRow(3).getCell(1).value, 'Varad Upadhye');
     assert.equal(summaryWs.getRow(3).getCell(8).value, 1.5);
-    assert.equal(summaryWs.getRow(3).getCell(11).value, '+1h 00m (+60m)');
+    assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
+    assert.equal(summaryWs.getRow(3).getCell(12).value, 15);
+    assert.equal(summaryWs.getRow(3).getCell(13).value, '+1h 00m (+60m)');
 
     const dailyWs = wb.getWorksheet('Daily Log');
     assert.ok(dailyWs);
@@ -600,20 +606,22 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(dailyWs.getRow(2).getCell(4).value, '13:00:00');
     assert.equal(dailyWs.getRow(2).getCell(5).value, '14:15:00');
     assert.equal(dailyWs.getRow(2).getCell(6).value, '19:30:00');
-    assert.equal(dailyWs.getRow(2).getCell(7).value, '8h 15m'); // worked formatted
-    assert.equal(dailyWs.getRow(2).getCell(8).value, '+0h 15m (+15m)'); // extra/less formatted
-    assert.equal(dailyWs.getRow(2).getCell(9).value, 'Full Day');
-    assert.equal(dailyWs.getRow(2).getCell(10).value, 1);
+    assert.equal(dailyWs.getRow(2).getCell(7).value, 0); // late
+    assert.equal(dailyWs.getRow(2).getCell(8).value, '8h 15m'); // worked formatted
+    assert.equal(dailyWs.getRow(2).getCell(9).value, '+0h 15m (+15m)'); // extra/less formatted
+    assert.equal(dailyWs.getRow(2).getCell(10).value, 'Full Day');
+    assert.equal(dailyWs.getRow(2).getCell(11).value, 1);
 
     // Row 3: 2026-12-01 Varad Upadhye (pure 30m lunch break -> 8h 30m)
-    assert.equal(dailyWs.getRow(3).getCell(7).value, '8h 30m');
-    assert.equal(dailyWs.getRow(3).getCell(8).value, '+0h 30m (+30m)');
+    assert.equal(dailyWs.getRow(3).getCell(7).value, 15); // late min
+    assert.equal(dailyWs.getRow(3).getCell(8).value, '8h 30m');
+    assert.equal(dailyWs.getRow(3).getCell(9).value, '+0h 30m (+30m)');
 
     // Row 4: 2026-12-02 Varad Upadhye (4h 30m half day vs 240m benchmark)
-    assert.equal(dailyWs.getRow(4).getCell(7).value, '4h 30m');
-    assert.equal(dailyWs.getRow(4).getCell(8).value, '+0h 30m (+30m)');
-    assert.equal(dailyWs.getRow(4).getCell(9).value, 'Half Day');
-    assert.equal(dailyWs.getRow(4).getCell(10).value, 0.5);
+    assert.equal(dailyWs.getRow(4).getCell(8).value, '4h 30m');
+    assert.equal(dailyWs.getRow(4).getCell(9).value, '+0h 30m (+30m)');
+    assert.equal(dailyWs.getRow(4).getCell(10).value, 'Half Day');
+    assert.equal(dailyWs.getRow(4).getCell(11).value, 0.5);
 
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
     assert.equal(wb.getWorksheet('Attendance').rowCount, 11);
@@ -634,10 +642,32 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(clampedReport.employees[2].employeeName, 'Zero Punch Worker');
     assert.equal(clampedReport.employees[2].totalWorkingDays, 0);
     assert.equal(clampedReport.employees[2].leaveDays, 26);
+    assert.equal(clampedReport.employees[2].lateCount, 0);
+    assert.equal(clampedReport.employees[2].totalLateMinutes, 0);
     assert.equal(clampedReport.employees[2].totalExtraLessFormatted, '0h 00m (0m)');
     assert.equal(formatDurationHm(495), '8h 15m');
     assert.equal(formatSignedDurationHm(0), '0h 00m (0m)');
     assert.equal(formatSignedDurationHm(-20), '-0h 20m (-20m)');
+
+    // Afternoon Half Day (In Time at or after 14:00) must NOT count morning late minutes
+    const afternoonSummary = computeMonthlySummary({
+      monthStr: '2026-12',
+      daysInMonth: 31,
+      holidays: [],
+      rows: [
+        { date: '2026-12-03', time: '14:00:00', punchType: 'in-time', name: 'Afternoon Worker', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd9', sessionId: 's1' },
+        { date: '2026-12-03', time: '18:30:00', punchType: 'out-time', name: 'Afternoon Worker', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd9', sessionId: 's1' },
+        { date: '2026-12-04', time: '13:59:00', punchType: 'in-time', name: 'Before Two Worker', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd10', sessionId: 's1' },
+        { date: '2026-12-04', time: '18:29:00', punchType: 'out-time', name: 'Before Two Worker', latitude: 0, longitude: 0, distance: 1, accuracy: 1, deviceId: 'd10', sessionId: 's1' }
+      ]
+    });
+    const byAfternoon = new Map(afternoonSummary.employees.map((e) => [e.employeeName, e]));
+    assert.equal(byAfternoon.get('Afternoon Worker').halfDays, 1);
+    assert.equal(byAfternoon.get('Afternoon Worker').lateCount, 0);
+    assert.equal(byAfternoon.get('Afternoon Worker').totalLateMinutes, 0);
+    assert.equal(byAfternoon.get('Afternoon Worker').totalExtraLessMinutes, 30);
+    assert.equal(byAfternoon.get('Before Two Worker').lateCount, 1);
+    assert.equal(byAfternoon.get('Before Two Worker').totalLateMinutes, 239);
   });
 
   it('computes strict sequential punch order for Full Day and Half Day modes', () => {
@@ -904,6 +934,7 @@ describe('Phase 2: configurable shift rules, branding, scrypt passwords, and aud
       rules: customRules
     });
     assert.equal(summary.employees[0].fullDays, 1);
+    assert.equal(summary.employees[0].totalLateMinutes, 15);
     assert.equal(summary.employees[0].totalExtraLessMinutes, 0);
 
     const buf = await exportMonthlyWorkbookToBuffer({

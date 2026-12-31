@@ -269,12 +269,14 @@
                 <th>Half Days</th>
                 <th>Total Working Days</th>
                 <th>Leave</th>
+                <th>Late Count</th>
+                <th>Total Late (min)</th>
                 <th>Extra / Less</th>
               </tr>
             </thead>
             <tbody id="monthly-summary-tbody">
               <tr>
-                <td colspan="7" class="muted">No attendance records for this month yet.</td>
+                <td colspan="9" class="muted">No attendance records for this month yet.</td>
               </tr>
             </tbody>
           </table>
@@ -970,7 +972,7 @@
         if (!data.employees || data.employees.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 7;
+          td.colSpan = 9;
           td.className = 'muted';
           td.textContent = 'No attendance records for this month yet.';
           tr.appendChild(td);
@@ -990,6 +992,8 @@
               emp.halfDays,
               emp.totalWorkingDays,
               emp.leaveDays,
+              emp.lateCount,
+              emp.totalLateMinutes,
               extraLessLabel
             ]) {
               const td = document.createElement('td');

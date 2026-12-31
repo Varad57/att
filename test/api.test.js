@@ -849,11 +849,14 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(holData.employees[0].fullDays, 1);
     assert.equal(holData.employees[0].halfDays, 0);
     assert.equal(holData.employees[0].totalWorkingDays, 1);
+    assert.equal(holData.employees[0].lateCount, 0);
     assert.equal(holData.employees[0].leaveDays, 25);
     assert.equal(holData.employees[1].employeeName, 'Rohan Verma');
     assert.equal(holData.employees[1].fullDays, 0);
     assert.equal(holData.employees[1].halfDays, 1);
     assert.equal(holData.employees[1].totalWorkingDays, 0.5);
+    assert.equal(holData.employees[1].lateCount, 1);
+    assert.equal(holData.employees[1].totalLateMinutes, 30);
     assert.equal(holData.employees[1].totalExtraLessMinutes, 30);
     assert.equal(holData.employees[1].totalExtraLessFormatted, '+0h 30m (+30m)');
     assert.equal(holData.employees[1].leaveDays, 25.5);
@@ -877,7 +880,9 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(summaryWs.getRow(2).getCell(10).value, 25);
     assert.equal(summaryWs.getRow(3).getCell(1).value, 'Rohan Verma');
     assert.equal(summaryWs.getRow(3).getCell(8).value, 0.5);
-    assert.equal(summaryWs.getRow(3).getCell(11).value, '+0h 30m (+30m)');
+    assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
+    assert.equal(summaryWs.getRow(3).getCell(12).value, 30);
+    assert.equal(summaryWs.getRow(3).getCell(13).value, '+0h 30m (+30m)');
     assert.ok(wb.getWorksheet('Daily Log'));
     assert.equal(wb.getWorksheet('Daily Log').rowCount, 3);
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
@@ -1567,6 +1572,8 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(summaryWs.getRow(2).getCell(1).value, 'On Leave Employee');
     assert.equal(summaryWs.getRow(2).getCell(8).value, 0);
     assert.equal(summaryWs.getRow(2).getCell(10).value, 27);
-    assert.equal(summaryWs.getRow(2).getCell(11).value, '0h 00m (0m)');
+    assert.equal(summaryWs.getRow(2).getCell(11).value, 0);
+    assert.equal(summaryWs.getRow(2).getCell(12).value, 0);
+    assert.equal(summaryWs.getRow(2).getCell(13).value, '0h 00m (0m)');
   });
 });

@@ -1089,6 +1089,8 @@ function createApp(config, services, options = {}) {
         totalWorkingDays: 0,
         incompleteDays: 0,
         leaveDays: report.allocatedWorkingDays,
+        lateCount: 0,
+        totalLateMinutes: 0,
         totalExtraLessMinutes: 0,
         totalExtraLessFormatted: '0h 00m (0m)'
       };
