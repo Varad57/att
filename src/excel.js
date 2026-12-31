@@ -4,12 +4,13 @@ const ExcelJS = require('exceljs');
 
 const SHEET_NAME = 'Attendance';
 const MONTHLY_SUMMARY_SHEET = 'Monthly Summary';
+const SALARY_SHEET = 'Salary Sheet';
 const DAILY_LOG_SHEET = 'Daily Log';
 const HOLIDAYS_SHEET = 'Holidays';
 
 const EXPECTED_IN_MINUTES = 10 * 60; // 10:00 AM constant
 const LATE_CUTOFF_MINUTES = 14 * 60; // Only calculate late minutes if In Time is before 2:00 PM
-const LUNCH_MIN_WINDOW_MINUTES = 0; // Pure (Lunch Out - In) + (Out - Lunch In) by default
+const LUNCH_MIN_WINDOW_MINUTES = 60; // Allotted lunch window from Lunch Out; late return adds Lunch Late min
 const FULL_DAY_MINUTES = 8 * 60; // Standard 8-hour shift for extra/less calculation
 const FULL_DAY_MIN_MINUTES = 7 * 60 + 30; // >= 7 hrs 30 min (7.5 hrs) -> 1 full day
 const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to 5 hours -> 0.5 half day (240 min benchmark)
@@ -68,6 +69,22 @@ const SUMMARY_COLUMNS = [
 const HOLIDAY_COLUMNS = [
   { header: 'Date', key: 'date', width: 14 },
   { header: 'Holiday / Reason', key: 'label', width: 28 }
+];
+
+const SALARY_COLUMNS = [
+  { header: 'Employee Name', key: 'employeeName', width: 26 },
+  { header: 'Monthly Salary', key: 'monthlySalary', width: 16 },
+  { header: 'Allocated Days', key: 'allocatedWorkingDays', width: 16 },
+  { header: 'Total Working Days', key: 'totalWorkingDays', width: 18 },
+  { header: 'Total Working Hours', key: 'totalWorkingHoursFormatted', width: 20 },
+  { header: '1 Hr Rate', key: 'hourlyRate', width: 13 },
+  { header: 'Prev Carry', key: 'prevCarryFormatted', width: 18 },
+  { header: 'Current Extra / Less', key: 'totalExtraLessFormatted', width: 20 },
+  { header: 'Net Extra / Less', key: 'netExtraLessFormatted', width: 20 },
+  { header: 'Extra / Less Amount', key: 'extraLessAmount', width: 20 },
+  { header: 'Carry to Next Month', key: 'carryNextFormatted', width: 20 },
+  { header: 'Salary Deduction', key: 'salaryDeduction', width: 18 },
+  { header: 'Net Payable Salary', key: 'netPayableSalary', width: 20 }
 ];
 
 /**
@@ -270,11 +287,17 @@ function buildDailyAttendanceRecords(rows, rules) {
     const lunchInMin = parseTimeToMinutes(lunchInTime);
     const outMin = parseTimeToMinutes(outTime);
 
-    // Only calculate late minutes if In Time is before 2:00 PM (so afternoon half-days aren't marked late)
-    const lateMinutes =
+    // Morning late only counts if In Time is before 2:00 PM (so afternoon half-days aren't marked late);
+    // Lunch late counts if Lunch In exceeds Lunch Out + allotted lunch window.
+    const morningLate =
       inMin !== null && inMin < LATE_CUTOFF_MINUTES
         ? Math.max(0, inMin - shift.expectedInMinutes)
         : 0;
+    const lunchLate =
+      lunchOutMin !== null && lunchInMin !== null
+        ? Math.max(0, lunchInMin - (lunchOutMin + shift.lunchMinWindowMinutes))
+        : 0;
+    const lateMinutes = morningLate + lunchLate;
 
     let workedMinutes = null;
     if (inMin !== null && lunchOutMin !== null && lunchInMin !== null && outMin !== null) {
@@ -340,7 +363,8 @@ function buildDailyAttendanceRecords(rows, rules) {
 }
 
 /**
- * Compute per-employee monthly summary using daily worked hours, late counts (before 2 PM), and extra/less minutes.
+ * Compute per-employee monthly summary using daily worked hours, late counts, extra/less balance,
+ * previous carry-forward, and monthly salary sheet amounts.
  */
 function computeMonthlySummary({
   monthStr,
@@ -348,11 +372,29 @@ function computeMonthlySummary({
   rows,
   holidays,
   rules,
-  registeredEmployees
+  registeredEmployees,
+  previousCarryMap
 }) {
+  const shift = resolveShiftRules(rules);
   const holidayDates = new Set((holidays || []).map((h) => h.date));
   const holidaysCount = holidayDates.size;
   const allocatedWorkingDays = Math.max(0, daysInMonth - holidaysCount);
+  const allocatedWorkingHours = Number(
+    ((allocatedWorkingDays * shift.standardShiftMinutes) / 60).toFixed(2)
+  );
+
+  const regByKey = new Map();
+  for (const reg of registeredEmployees || []) {
+    const rawName = typeof reg === 'string' ? reg : reg && (reg.displayName || reg.name);
+    const displayName = sanitizeForExcel(String(rawName || '').replace(/^'/, '').trim());
+    const key = (reg && reg.nameKey) || normalizeEmployeeKey(displayName);
+    if (!key) continue;
+    regByKey.set(key, {
+      nameKey: key,
+      displayName: displayName || key,
+      monthlySalary: Number((reg && reg.monthlySalary) || 0)
+    });
+  }
 
   const dailyRecords = buildDailyAttendanceRecords(rows, rules);
   const byEmployee = new Map();
@@ -360,13 +402,17 @@ function computeMonthlySummary({
   for (const rec of dailyRecords) {
     let emp = byEmployee.get(rec.employeeKey);
     if (!emp) {
+      const regInfo = regByKey.get(rec.employeeKey);
       emp = {
+        nameKey: rec.employeeKey,
         employeeName: rec.employeeName,
+        monthlySalary: regInfo ? regInfo.monthlySalary : 0,
         fullDays: 0,
         halfDays: 0,
         incompleteDays: 0,
         lateCount: 0,
         totalLateMinutes: 0,
+        totalWorkedMinutes: 0,
         totalExtraLessMinutes: 0
       };
       byEmployee.set(rec.employeeKey, emp);
@@ -385,23 +431,25 @@ function computeMonthlySummary({
       emp.totalLateMinutes += rec.lateMinutes;
     }
 
+    emp.totalWorkedMinutes += rec.workedMinutes;
+
     if (rec.dayCredit === 1 || rec.dayCredit === 0.5) {
       emp.totalExtraLessMinutes += rec.extraLessMinutes;
     }
   }
 
-  for (const reg of registeredEmployees || []) {
-    const rawName = typeof reg === 'string' ? reg : reg && (reg.displayName || reg.name);
-    const displayName = sanitizeForExcel(String(rawName || '').replace(/^'/, '').trim());
-    const key = (reg && reg.nameKey) || normalizeEmployeeKey(displayName);
-    if (!key || !displayName || byEmployee.has(key)) continue;
+  for (const [key, regInfo] of regByKey.entries()) {
+    if (byEmployee.has(key)) continue;
     byEmployee.set(key, {
-      employeeName: displayName,
+      nameKey: key,
+      employeeName: regInfo.displayName,
+      monthlySalary: regInfo.monthlySalary,
       fullDays: 0,
       halfDays: 0,
       incompleteDays: 0,
       lateCount: 0,
       totalLateMinutes: 0,
+      totalWorkedMinutes: 0,
       totalExtraLessMinutes: 0
     });
   }
@@ -411,21 +459,63 @@ function computeMonthlySummary({
     .map((emp) => {
       const totalWorkingDays = emp.fullDays + emp.halfDays * 0.5;
       const leaveDays = Math.max(0, allocatedWorkingDays - totalWorkingDays);
+      const monthlySalary = Number((emp.monthlySalary || 0).toFixed(2));
+      const rawHourlyRate =
+        allocatedWorkingHours > 0 && monthlySalary > 0
+          ? monthlySalary / allocatedWorkingHours
+          : 0;
+      const hourlyRate = Number(rawHourlyRate.toFixed(2));
+
+      const prevCarryMinutes = Math.max(
+        0,
+        Math.round(Number((previousCarryMap && previousCarryMap[emp.nameKey]) || 0))
+      );
+      const netExtraLessMinutes = prevCarryMinutes + emp.totalExtraLessMinutes;
+      const extraLessAmount = Number(((netExtraLessMinutes / 60) * rawHourlyRate).toFixed(2));
+
+      const salaryDeduction =
+        netExtraLessMinutes < 0
+          ? Number(Math.abs((netExtraLessMinutes / 60) * rawHourlyRate).toFixed(2))
+          : 0;
+      const carryNextMinutes = netExtraLessMinutes > 0 ? netExtraLessMinutes : 0;
+
+      const scheduledMinutes =
+        emp.fullDays * shift.standardShiftMinutes + emp.halfDays * shift.halfDayMinMinutes;
+      const basePay = Number(((scheduledMinutes / 60) * rawHourlyRate).toFixed(2));
+      const netPayableSalary = Math.max(0, Number((basePay - salaryDeduction).toFixed(2)));
+
       return {
+        nameKey: emp.nameKey,
         employeeName: emp.employeeName,
         month: monthStr,
         daysInMonth,
         holidaysCount,
         allocatedWorkingDays,
+        allocatedWorkingHours,
+        monthlySalary,
+        hourlyRate,
         fullDays: emp.fullDays,
         halfDays: emp.halfDays,
         totalWorkingDays,
+        totalWorkedMinutes: emp.totalWorkedMinutes,
+        totalWorkingHours: Number((emp.totalWorkedMinutes / 60).toFixed(2)),
+        totalWorkingHoursFormatted: formatDurationHm(emp.totalWorkedMinutes),
         incompleteDays: emp.incompleteDays,
         leaveDays,
         lateCount: emp.lateCount,
         totalLateMinutes: emp.totalLateMinutes,
+        prevCarryMinutes,
+        prevCarryFormatted: formatSignedDurationHm(prevCarryMinutes),
         totalExtraLessMinutes: emp.totalExtraLessMinutes,
-        totalExtraLessFormatted: formatSignedDurationHm(emp.totalExtraLessMinutes)
+        totalExtraLessFormatted: formatSignedDurationHm(emp.totalExtraLessMinutes),
+        netExtraLessMinutes,
+        netExtraLessFormatted: formatSignedDurationHm(netExtraLessMinutes),
+        extraLessAmount,
+        carryNextMinutes,
+        carryNextFormatted: formatSignedDurationHm(carryNextMinutes),
+        basePay,
+        salaryDeduction,
+        netPayableSalary
       };
     });
 
@@ -434,6 +524,7 @@ function computeMonthlySummary({
     daysInMonth,
     holidaysCount,
     allocatedWorkingDays,
+    allocatedWorkingHours,
     dailyRecords,
     employees
   };
@@ -500,7 +591,8 @@ function buildMonthlyWorkbook({
   punchType,
   rules,
   companyName,
-  registeredEmployees
+  registeredEmployees,
+  previousCarryMap
 }) {
   const workbook = new ExcelJS.Workbook();
   const report = computeMonthlySummary({
@@ -509,13 +601,20 @@ function buildMonthlyWorkbook({
     rows,
     holidays,
     rules,
-    registeredEmployees
+    registeredEmployees,
+    previousCarryMap
   });
 
   const summarySheet = workbook.addWorksheet(MONTHLY_SUMMARY_SHEET);
   configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'M');
   for (const item of report.employees) {
     summarySheet.addRow(item);
+  }
+
+  const salarySheet = workbook.addWorksheet(SALARY_SHEET);
+  configureWorksheet(salarySheet, SALARY_COLUMNS, 'M');
+  for (const item of report.employees) {
+    salarySheet.addRow(item);
   }
 
   addDailyLogWorksheet(workbook, report.dailyRecords);
@@ -557,6 +656,7 @@ async function exportMonthlyWorkbookToBuffer(params) {
 module.exports = {
   SHEET_NAME,
   MONTHLY_SUMMARY_SHEET,
+  SALARY_SHEET,
   DAILY_LOG_SHEET,
   HOLIDAYS_SHEET,
   EXPECTED_IN_MINUTES,
@@ -570,6 +670,7 @@ module.exports = {
   COLUMNS,
   DAILY_LOG_COLUMNS,
   SUMMARY_COLUMNS,
+  SALARY_COLUMNS,
   HOLIDAY_COLUMNS,
   sanitizeForExcel,
   normalizeEmployeeKey,

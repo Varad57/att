@@ -102,6 +102,29 @@ async function validateSessionAndToken(sessionStore, config, sessionId, token) {
   return { error: null, session };
 }
 
+function getNextMonthString(monthStr) {
+  const [y, m] = String(monthStr || '').split('-').map(Number);
+  if (!y || !m) return '';
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+async function persistNextMonthCarryForward(employeeStore, monthStr, employees) {
+  if (!employeeStore || typeof employeeStore.saveCarryForwardForMonth !== 'function') {
+    return;
+  }
+  const nextMonth = getNextMonthString(monthStr);
+  if (!nextMonth || !Array.isArray(employees) || employees.length === 0) {
+    return;
+  }
+  await employeeStore.saveCarryForwardForMonth(
+    nextMonth,
+    employees.map((e) => ({
+      nameKey: e.nameKey,
+      carryMinutes: e.carryNextMinutes || 0
+    }))
+  );
+}
+
 async function getEffectiveSettings(settingsStore, config) {
   if (settingsStore) {
     return settingsStore.getSettings();
@@ -132,7 +155,15 @@ async function recordAudit(auditStore, req, action, details) {
  * Create the configured Express application.
  */
 function createApp(config, services, options = {}) {
-  const { db, sessionStore, holidayStore, employeeStore, settingsStore, auditStore } = services;
+  const {
+    db,
+    sessionStore,
+    holidayStore,
+    employeeStore,
+    settingsStore,
+    auditStore,
+    queryStore
+  } = services;
   const attendanceStore = services.attendanceStore || services.excelStore;
   const enableRateLimit = options.disableRateLimit !== true;
 
@@ -764,11 +795,12 @@ function createApp(config, services, options = {}) {
       }
 
       const { monthStr, daysInMonth } = getMonthRange(month);
-      const [holidays, rows, rules, registeredEmployees] = await Promise.all([
+      const [holidays, rows, rules, registeredEmployees, previousCarryMap] = await Promise.all([
         holidayStore.listByMonth(monthStr),
         attendanceStore.getRows({ month: monthStr }),
         settingsStore ? settingsStore.getSettings() : Promise.resolve(null),
-        employeeStore ? employeeStore.listEmployees() : Promise.resolve([])
+        employeeStore ? employeeStore.listEmployees() : Promise.resolve([]),
+        employeeStore ? employeeStore.getCarryForwardMap(monthStr) : Promise.resolve({})
       ]);
       const summary = computeMonthlySummary({
         monthStr,
@@ -776,8 +808,10 @@ function createApp(config, services, options = {}) {
         rows,
         holidays,
         rules,
-        registeredEmployees
+        registeredEmployees,
+        previousCarryMap
       });
+      await persistNextMonthCarryForward(employeeStore, monthStr, summary.employees);
 
       return res.json({
         month: monthStr,
@@ -785,6 +819,7 @@ function createApp(config, services, options = {}) {
         holidays,
         holidayCount: summary.holidaysCount,
         allocatedWorkingDays: summary.allocatedWorkingDays,
+        allocatedWorkingHours: summary.allocatedWorkingHours,
         employees: summary.employees
       });
     } catch (err) {
@@ -904,9 +939,20 @@ function createApp(config, services, options = {}) {
       const body = req.body || {};
       const input = body.names !== undefined ? body.names : body.name;
       const singlePin = body.accessPin !== undefined ? body.accessPin : body.pin;
+      const singleSalary =
+        body.monthlySalary !== undefined ? body.monthlySalary : body.salary;
       const normalizedInput =
-        typeof input === 'string' && !/[\r\n,]/.test(input) && (body.email || singlePin)
-          ? [{ name: input, email: body.email, accessPin: singlePin }]
+        typeof input === 'string' &&
+        !/[\r\n,]/.test(input) &&
+        (body.email || singlePin || singleSalary !== undefined)
+          ? [
+              {
+                name: input,
+                email: body.email,
+                accessPin: singlePin,
+                monthlySalary: singleSalary
+              }
+            ]
           : input;
       const added = await employeeStore.addEmployees(normalizedInput, body.email);
       const employees = await employeeStore.listEmployees();
@@ -939,13 +985,14 @@ function createApp(config, services, options = {}) {
       const employee = await employeeStore.updateEmployee(req.params.nameKey, {
         displayName: body.displayName !== undefined ? body.displayName : body.name,
         email: body.email,
-        accessPin: body.accessPin !== undefined ? body.accessPin : body.pin
+        accessPin: body.accessPin !== undefined ? body.accessPin : body.pin,
+        monthlySalary: body.monthlySalary !== undefined ? body.monthlySalary : body.salary
       });
       await recordAudit(
         auditStore,
         req,
         'employee.updated',
-        `Updated ${employee.displayName}${employee.email ? ` <${employee.email}>` : ''}`
+        `Updated ${employee.displayName}${employee.email ? ` <${employee.email}>` : ''} (Salary: ${employee.monthlySalary})`
       );
       return res.json({ ok: true, employee });
     } catch (err) {
@@ -1065,10 +1112,11 @@ function createApp(config, services, options = {}) {
       }
 
       const { monthStr, daysInMonth } = getMonthRange(month);
-      const [holidays, allRows, settings] = await Promise.all([
+      const [holidays, allRows, settings, previousCarryMap] = await Promise.all([
         holidayStore ? holidayStore.listByMonth(monthStr) : Promise.resolve([]),
         attendanceStore.getRows({ month: monthStr }),
-        getEffectiveSettings(settingsStore, config)
+        getEffectiveSettings(settingsStore, config),
+        employeeStore ? employeeStore.getCarryForwardMap(monthStr) : Promise.resolve({})
       ]);
       const empRows = allRows.filter((r) => normalizeEmployeeKey(r.name) === employee.nameKey);
       const report = computeMonthlySummary({
@@ -1076,24 +1124,11 @@ function createApp(config, services, options = {}) {
         daysInMonth,
         rows: empRows,
         holidays,
-        rules: settings
+        rules: settings,
+        registeredEmployees: [employee],
+        previousCarryMap
       });
-      const summary = report.employees[0] || {
-        employeeName: employee.displayName,
-        month: monthStr,
-        daysInMonth,
-        holidaysCount: report.holidaysCount,
-        allocatedWorkingDays: report.allocatedWorkingDays,
-        fullDays: 0,
-        halfDays: 0,
-        totalWorkingDays: 0,
-        incompleteDays: 0,
-        leaveDays: report.allocatedWorkingDays,
-        lateCount: 0,
-        totalLateMinutes: 0,
-        totalExtraLessMinutes: 0,
-        totalExtraLessFormatted: '0h 00m (0m)'
-      };
+      const summary = report.employees[0];
 
       return res.json({
         ok: true,
@@ -1137,9 +1172,10 @@ function createApp(config, services, options = {}) {
       let buffer;
       let filename;
       if (month && !date) {
-        const [holidays, registeredEmployees] = await Promise.all([
+        const [holidays, registeredEmployees, previousCarryMap] = await Promise.all([
           holidayStore ? holidayStore.listByMonth(month) : Promise.resolve([]),
-          employeeStore ? employeeStore.listEmployees() : Promise.resolve([])
+          employeeStore ? employeeStore.listEmployees() : Promise.resolve([]),
+          employeeStore ? employeeStore.getCarryForwardMap(month) : Promise.resolve({})
         ]);
         buffer = await attendanceStore.exportMonthlyBuffer({
           month,
@@ -1147,7 +1183,8 @@ function createApp(config, services, options = {}) {
           punchType: type || undefined,
           rules: settings,
           companyName: settings.companyName,
-          registeredEmployees
+          registeredEmployees,
+          previousCarryMap
         });
         filename = type ? `attendance-${month}-${type}.xlsx` : `attendance-${month}.xlsx`;
       } else {
@@ -1170,6 +1207,108 @@ function createApp(config, services, options = {}) {
       res.setHeader('Cache-Control', 'no-store');
       return res.send(buffer);
     } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Public: submit a short employee attendance/location query to Admin
+  app.post('/api/queries', async (req, res, next) => {
+    try {
+      if (!queryStore) {
+        return res.status(500).json({ error: 'Query store not configured' });
+      }
+      const { sessionId, token, name, message, deviceId } = req.body || {};
+
+      const { error: sessionError, session } = await validateSessionAndToken(
+        sessionStore,
+        config,
+        sessionId,
+        token
+      );
+      if (sessionError) {
+        return res.status(403).json({ error: sessionError });
+      }
+
+      const trimmedName = cleanDisplayName(name);
+      if (!isValidEmployeeName(trimmedName)) {
+        return res.status(400).json({
+          error:
+            'Name must be 2 to 60 characters and contain only letters, spaces, dot, apostrophe, or hyphen'
+        });
+      }
+
+      let finalName = trimmedName;
+      if (employeeStore) {
+        const resolved = await employeeStore.resolveSubmittedName(trimmedName);
+        if (!resolved.allowed) {
+          return res.status(403).json({
+            error:
+              'Your name is not in the registered employee list. Please check spelling or contact admin.'
+          });
+        }
+        finalName = resolved.canonicalName;
+      }
+
+      const query = await queryStore.createQuery({
+        employeeName: finalName,
+        nameKey: normalizeEmployeeKey(finalName),
+        message,
+        sessionId: session.id,
+        deviceId: typeof deviceId === 'string' ? deviceId.trim() : ''
+      });
+      return res.status(201).json({ ok: true, query });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  // Admin: list, resolve, and delete employee queries
+  app.get('/api/admin/queries', adminAuth, async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!queryStore) {
+        return res.status(500).json({ error: 'Query store not configured' });
+      }
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+      const queries = await queryStore.listQueries(limit);
+      const pendingCount = queries.filter((q) => q.status === 'pending').length;
+      return res.json({ queries, pendingCount });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/api/admin/queries/:id/resolve', adminAuth, async (req, res, next) => {
+    try {
+      if (!queryStore) {
+        return res.status(500).json({ error: 'Query store not configured' });
+      }
+      const result = await queryStore.resolveQuery(req.params.id);
+      await recordAudit(auditStore, req, 'query.resolved', `Resolved employee query #${result.id}`);
+      return res.json({ ok: true, ...result });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return next(err);
+    }
+  });
+
+  app.delete('/api/admin/queries/:id', adminAuth, async (req, res, next) => {
+    try {
+      if (!queryStore) {
+        return res.status(500).json({ error: 'Query store not configured' });
+      }
+      const result = await queryStore.removeQuery(req.params.id);
+      await recordAudit(auditStore, req, 'query.removed', `Removed employee query #${result.id}`);
+      return res.json({ ok: true, ...result });
+    } catch (err) {
+      if (err.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
       return next(err);
     }
   });

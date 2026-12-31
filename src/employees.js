@@ -36,6 +36,19 @@ function isValidPin(pin) {
   return PIN_PATTERN.test(String(pin ?? '').trim());
 }
 
+function parseMonthlySalary(val) {
+  if (val === undefined || val === null || val === '') {
+    return 0;
+  }
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0 || num > 100000000) {
+    const err = new Error('Monthly salary must be a valid amount between 0 and 100000000');
+    err.statusCode = 400;
+    throw err;
+  }
+  return Number(num.toFixed(2));
+}
+
 function generateReportToken() {
   return crypto.randomBytes(24).toString('hex');
 }
@@ -45,25 +58,28 @@ function parseEmployeeInputItem(raw) {
     return {
       displayName: cleanDisplayName(raw.name !== undefined ? raw.name : raw.displayName),
       email: cleanEmail(raw.email),
-      accessPin: raw.accessPin !== undefined ? String(raw.accessPin).trim() : ''
+      accessPin: raw.accessPin !== undefined ? String(raw.accessPin).trim() : '',
+      monthlySalary: raw.monthlySalary !== undefined ? raw.monthlySalary : raw.salary
     };
   }
   const str = String(raw ?? '').trim();
   if (!str) {
-    return { displayName: '', email: '', accessPin: '' };
+    return { displayName: '', email: '', accessPin: '', monthlySalary: 0 };
   }
   const angleMatch = str.match(/^(.*?)<\s*([^<>\s]+)\s*>$/);
   if (angleMatch) {
     return {
       displayName: cleanDisplayName(angleMatch[1]),
       email: cleanEmail(angleMatch[2]),
-      accessPin: ''
+      accessPin: '',
+      monthlySalary: 0
     };
   }
   return {
     displayName: cleanDisplayName(str),
     email: '',
-    accessPin: ''
+    accessPin: '',
+    monthlySalary: 0
   };
 }
 
@@ -77,13 +93,14 @@ function createEmployeeStore(db) {
 
   async function listEmployees() {
     const [rows] = await db.query(
-      'SELECT name_key, display_name, email, report_token, access_pin FROM allowed_employees ORDER BY display_name ASC'
+      'SELECT name_key, display_name, email, report_token, access_pin, monthly_salary FROM allowed_employees ORDER BY display_name ASC'
     );
     const result = [];
     for (const row of rows || []) {
       const nameKey = String(row.name_key);
       let reportToken = String(row.report_token || '');
       const accessPin = String(row.access_pin || '');
+      const monthlySalary = Number(row.monthly_salary || 0);
       if (!reportToken) {
         reportToken = generateReportToken();
         await db.query(
@@ -96,7 +113,8 @@ function createEmployeeStore(db) {
         displayName: String(row.display_name),
         email: String(row.email || ''),
         reportToken,
-        accessPin
+        accessPin,
+        monthlySalary
       });
     }
     return result;
@@ -140,12 +158,14 @@ function createEmployeeStore(db) {
       const key = normalizeEmployeeKey(parsed.displayName);
       if (key) {
         const existing = uniqueByKey.get(key);
+        const salaryVal = parseMonthlySalary(parsed.monthlySalary);
         uniqueByKey.set(key, {
           name_key: key,
           display_name: parsed.displayName,
           email: parsed.email || (existing ? existing.email : ''),
           report_token: (existing && existing.report_token) || generateReportToken(),
-          access_pin: parsed.accessPin || (existing && existing.access_pin) || ''
+          access_pin: parsed.accessPin || (existing && existing.access_pin) || '',
+          monthly_salary: salaryVal > 0 ? salaryVal : (existing ? existing.monthly_salary : 0)
         });
       }
     }
@@ -170,22 +190,24 @@ function createEmployeeStore(db) {
       throw err;
     }
 
-    const placeholders = rows.map(() => '(?, ?, ?, ?, ?)').join(', ');
+    const placeholders = rows.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
     const params = rows.flatMap((r) => [
       r.name_key,
       r.display_name,
       r.email,
       r.report_token,
-      r.access_pin
+      r.access_pin,
+      r.monthly_salary
     ]);
     await db.query(
-      `INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin)
+      `INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin, monthly_salary)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          display_name = VALUES(display_name),
          email = IF(VALUES(email) <> '', VALUES(email), email),
          report_token = IF(report_token = '', VALUES(report_token), report_token),
-         access_pin = IF(access_pin = '', VALUES(access_pin), access_pin)`,
+         access_pin = IF(access_pin = '', VALUES(access_pin), access_pin),
+         monthly_salary = IF(VALUES(monthly_salary) > 0, VALUES(monthly_salary), monthly_salary)`,
       params
     );
 
@@ -196,11 +218,12 @@ function createEmployeeStore(db) {
       displayName: row.display_name,
       email: row.email,
       reportToken: row.report_token,
-      accessPin: row.access_pin
+      accessPin: row.access_pin,
+      monthlySalary: row.monthly_salary
     });
   }
 
-  async function updateEmployee(nameKey, { displayName, email, accessPin } = {}) {
+  async function updateEmployee(nameKey, { displayName, email, accessPin, monthlySalary } = {}) {
     const key = normalizeEmployeeKey(nameKey);
     if (!key) {
       const err = new Error('Valid employee key is required');
@@ -240,16 +263,20 @@ function createEmployeeStore(db) {
       throw err;
     }
 
+    const nextSalary =
+      monthlySalary !== undefined ? parseMonthlySalary(monthlySalary) : existing.monthlySalary;
+
     await db.query(
-      'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ? WHERE name_key = ?',
-      [nextDisplayName, nextEmail, nextPin, key]
+      'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ?, monthly_salary = ? WHERE name_key = ?',
+      [nextDisplayName, nextEmail, nextPin, nextSalary, key]
     );
     return {
       nameKey: key,
       displayName: nextDisplayName,
       email: nextEmail,
       reportToken: existing.reportToken,
-      accessPin: nextPin
+      accessPin: nextPin,
+      monthlySalary: nextSalary
     };
   }
 
@@ -350,6 +377,37 @@ function createEmployeeStore(db) {
     return { allowed: true, canonicalName: match.displayName, restricted: true };
   }
 
+  async function getCarryForwardMap(monthStr) {
+    const [rows] = await db.query(
+      'SELECT name_key, carry_minutes FROM employee_carryforward WHERE month_str = ?',
+      [monthStr]
+    );
+    const map = {};
+    for (const row of rows || []) {
+      map[String(row.name_key)] = Number(row.carry_minutes || 0);
+    }
+    return map;
+  }
+
+  async function saveCarryForwardForMonth(monthStr, entries) {
+    const list = (entries || []).filter((e) => e && e.nameKey);
+    if (!monthStr || list.length === 0) {
+      return;
+    }
+    const placeholders = list.map(() => '(?, ?, ?)').join(', ');
+    const params = list.flatMap((e) => [
+      monthStr,
+      e.nameKey,
+      Math.max(0, Math.round(Number(e.carryMinutes || 0)))
+    ]);
+    await db.query(
+      `INSERT INTO employee_carryforward (month_str, name_key, carry_minutes)
+       VALUES ${placeholders}
+       ON DUPLICATE KEY UPDATE carry_minutes = VALUES(carry_minutes)`,
+      params
+    );
+  }
+
   return {
     init,
     listEmployees,
@@ -359,7 +417,9 @@ function createEmployeeStore(db) {
     verifyReportAccess,
     verifyPinForReport,
     removeEmployee,
-    resolveSubmittedName
+    resolveSubmittedName,
+    getCarryForwardMap,
+    saveCarryForwardForMonth
   };
 }
 
@@ -370,6 +430,7 @@ module.exports = {
   cleanEmail,
   isValidEmail,
   isValidPin,
+  parseMonthlySalary,
   parseEmployeeInputItem,
   createEmployeeStore
 };

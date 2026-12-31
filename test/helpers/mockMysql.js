@@ -11,11 +11,14 @@ function createMockMysql() {
     attendance: [],
     holidays: [],
     allowed_employees: [],
+    employee_carryforward: [],
     company_settings: [],
-    audit_logs: []
+    audit_logs: [],
+    employee_queries: []
   };
   let nextAttendanceId = 1;
   let nextAuditId = 1;
+  let nextQueryId = 1;
   let schemaExecuted = 0;
   let txQueue = Promise.resolve();
 
@@ -54,6 +57,7 @@ function createMockMysql() {
           { COLUMN_NAME: 'email' },
           { COLUMN_NAME: 'report_token' },
           { COLUMN_NAME: 'access_pin' },
+          { COLUMN_NAME: 'monthly_salary' },
           { COLUMN_NAME: 'created_at' }
         ],
         []
@@ -332,7 +336,7 @@ function createMockMysql() {
     // --- ALLOWED EMPLOYEES ---
     if (
       text.startsWith(
-        'SELECT name_key, display_name, email, report_token, access_pin FROM allowed_employees ORDER BY display_name ASC'
+        'SELECT name_key, display_name, email, report_token, access_pin, monthly_salary FROM allowed_employees ORDER BY display_name ASC'
       )
     ) {
       const rows = [...tables.allowed_employees]
@@ -343,16 +347,17 @@ function createMockMysql() {
 
     if (
       text.startsWith(
-        'INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin) VALUES'
+        'INSERT INTO allowed_employees (name_key, display_name, email, report_token, access_pin, monthly_salary) VALUES'
       )
     ) {
       let affectedRows = 0;
-      for (let i = 0; i < params.length; i += 5) {
+      for (let i = 0; i < params.length; i += 6) {
         const name_key = params[i];
         const display_name = params[i + 1];
         const email = params[i + 2];
         const report_token = params[i + 3];
         const access_pin = params[i + 4];
+        const monthly_salary = Number(params[i + 5] || 0);
         const existing = tables.allowed_employees.find((e) => e.name_key === name_key);
         if (existing) {
           existing.display_name = display_name;
@@ -365,6 +370,9 @@ function createMockMysql() {
           if (!existing.access_pin) {
             existing.access_pin = access_pin;
           }
+          if (monthly_salary > 0) {
+            existing.monthly_salary = monthly_salary;
+          }
         } else {
           tables.allowed_employees.push({
             name_key,
@@ -372,6 +380,7 @@ function createMockMysql() {
             email: email || '',
             report_token: report_token || '',
             access_pin: access_pin || '',
+            monthly_salary,
             created_at: new Date().toISOString()
           });
         }
@@ -382,18 +391,55 @@ function createMockMysql() {
 
     if (
       text.startsWith(
-        'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ? WHERE name_key = ?'
+        'UPDATE allowed_employees SET display_name = ?, email = ?, access_pin = ?, monthly_salary = ? WHERE name_key = ?'
       )
     ) {
-      const [display_name, email, access_pin, name_key] = params;
+      const [display_name, email, access_pin, monthly_salary, name_key] = params;
       let affectedRows = 0;
       for (const e of tables.allowed_employees) {
         if (e.name_key === name_key) {
           e.display_name = display_name;
           e.email = email;
           e.access_pin = access_pin;
+          e.monthly_salary = Number(monthly_salary || 0);
           affectedRows += 1;
         }
+      }
+      return [{ affectedRows }, []];
+    }
+
+    // --- EMPLOYEE CARRYFORWARD ---
+    if (
+      text.startsWith(
+        'SELECT name_key, carry_minutes FROM employee_carryforward WHERE month_str = ?'
+      )
+    ) {
+      const [month_str] = params;
+      const rows = tables.employee_carryforward
+        .filter((r) => r.month_str === month_str)
+        .map(cloneRow);
+      return [rows, []];
+    }
+
+    if (
+      text.startsWith(
+        'INSERT INTO employee_carryforward (month_str, name_key, carry_minutes) VALUES'
+      )
+    ) {
+      let affectedRows = 0;
+      for (let i = 0; i < params.length; i += 3) {
+        const month_str = params[i];
+        const name_key = params[i + 1];
+        const carry_minutes = Number(params[i + 2] || 0);
+        const existing = tables.employee_carryforward.find(
+          (r) => r.month_str === month_str && r.name_key === name_key
+        );
+        if (existing) {
+          existing.carry_minutes = carry_minutes;
+        } else {
+          tables.employee_carryforward.push({ month_str, name_key, carry_minutes });
+        }
+        affectedRows += 1;
       }
       return [{ affectedRows }, []];
     }
@@ -536,6 +582,59 @@ function createMockMysql() {
         .slice(0, Number(limit))
         .map(cloneRow);
       return [rows, []];
+    }
+
+    // --- EMPLOYEE QUERIES ---
+    if (
+      text.startsWith(
+        'INSERT INTO employee_queries (employee_name, name_key, message, status, session_id, device_id) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+    ) {
+      const [employee_name, name_key, message, status, session_id, device_id] = params;
+      const id = nextQueryId++;
+      tables.employee_queries.push({
+        id,
+        employee_name,
+        name_key,
+        message,
+        status: status || 'pending',
+        session_id: session_id || '',
+        device_id: device_id || '',
+        created_at: new Date().toISOString()
+      });
+      return [{ insertId: id, affectedRows: 1 }, []];
+    }
+
+    if (
+      text.startsWith(
+        'SELECT id, employee_name, name_key, message, status, session_id, device_id, created_at FROM employee_queries ORDER BY id DESC LIMIT ?'
+      )
+    ) {
+      const [limit] = params;
+      const rows = [...tables.employee_queries]
+        .sort((a, b) => b.id - a.id)
+        .slice(0, Number(limit))
+        .map(cloneRow);
+      return [rows, []];
+    }
+
+    if (text.startsWith("UPDATE employee_queries SET status = 'resolved' WHERE id = ?")) {
+      const [id] = params;
+      let affectedRows = 0;
+      for (const q of tables.employee_queries) {
+        if (q.id === Number(id)) {
+          q.status = 'resolved';
+          affectedRows += 1;
+        }
+      }
+      return [{ affectedRows }, []];
+    }
+
+    if (text.startsWith('DELETE FROM employee_queries WHERE id = ?')) {
+      const [id] = params;
+      const before = tables.employee_queries.length;
+      tables.employee_queries = tables.employee_queries.filter((q) => q.id !== Number(id));
+      return [{ affectedRows: before - tables.employee_queries.length }, []];
     }
 
     throw new Error(`Unsupported mock SQL: ${text}`);

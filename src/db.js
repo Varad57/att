@@ -82,6 +82,11 @@ function ensureSchema(db) {
         "ALTER TABLE allowed_employees ADD COLUMN access_pin VARCHAR(16) NOT NULL DEFAULT ''"
       );
     }
+    if (!colNames.has('monthly_salary')) {
+      await db.query(
+        'ALTER TABLE allowed_employees ADD COLUMN monthly_salary DECIMAL(12,2) NOT NULL DEFAULT 0.00'
+      );
+    }
 
     const [settingsCols] = await db.query(
       "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'company_settings'"

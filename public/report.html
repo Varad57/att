@@ -163,8 +163,12 @@
           statAllocated.textContent = String(s.allocatedWorkingDays);
           statLeaves.textContent = String(s.leaveDays);
           statBreakdown.textContent = s.fullDays + ' / ' + s.halfDays;
-          statExtra.textContent =
+          const baseExtraLabel =
             s.totalExtraLessFormatted || (formatSigned(s.totalExtraLessMinutes) + ' min');
+          statExtra.textContent =
+            s.prevCarryMinutes > 0
+              ? (s.netExtraLessFormatted || baseExtraLabel) + ' (Carry: ' + s.prevCarryFormatted + ')'
+              : baseExtraLabel;
           statLate.textContent = s.lateCount + ' (' + s.totalLateMinutes + 'm)';
 
           dailyTbody.innerHTML = '';

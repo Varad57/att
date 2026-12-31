@@ -181,6 +181,16 @@
                 placeholder="Leave blank to use shared PIN"
               >
             </div>
+            <div class="field">
+              <label for="employee-salary-input">Monthly Salary (₹, optional)</label>
+              <input
+                id="employee-salary-input"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="e.g. 20000"
+              >
+            </div>
           </div>
           <button id="add-employees-btn" type="submit" class="btn btn-primary">Add Employee(s)</button>
         </form>
@@ -191,12 +201,13 @@
                 <th>Allowed Name</th>
                 <th>Email</th>
                 <th>4-Digit PIN</th>
+                <th>Monthly Salary</th>
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody id="employees-tbody">
               <tr>
-                <td colspan="4" class="muted">No specific names added yet (all valid names allowed).</td>
+                <td colspan="5" class="muted">No specific names added yet (all valid names allowed).</td>
               </tr>
             </tbody>
           </table>
@@ -222,7 +233,7 @@
         </div>
 
         <p class="muted" style="margin-bottom: 10px;">
-          Click any date on the calendar below to mark or unmark it as a holiday. Monthly Excel includes <strong>Monthly Summary</strong> (Tab 1), <strong>Daily Log</strong> (Tab 2 with In/Lunch/Out, Late &amp; Extra/Less), <strong>Holidays</strong>, and <strong>Attendance</strong>.
+          Click any date on the calendar below to mark or unmark it as a holiday. Monthly Excel includes <strong>Monthly Summary</strong>, <strong>Salary Sheet</strong>, <strong>Daily Log</strong>, <strong>Holidays</strong>, and <strong>Attendance</strong>.
         </p>
 
         <div style="margin-bottom: 16px;">
@@ -257,7 +268,7 @@
 
         <h3 style="font-size: 1rem; margin-bottom: 8px;">Employee Monthly Working Summary</h3>
         <p id="shift-rules-caption" class="muted" style="margin-bottom: 8px;">
-          Expected In Time: 10:00 | Lunch min window: 0 min | &ge; 450 min (7.5h) = 1 day, 240–300 min (4–5h) = 0.5 half-day.
+          Expected In Time: 10:00 | Lunch min window: 60 min | &ge; 450 min (7.5h) = 1 day, 240–300 min (4–5h) = 0.5 half-day.
         </p>
         <div class="table-wrap">
           <table>
@@ -277,6 +288,37 @@
             <tbody id="monthly-summary-tbody">
               <tr>
                 <td colspan="9" class="muted">No attendance records for this month yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 style="font-size: 1rem; margin: 18px 0 8px;">Monthly Salary Sheet</h3>
+        <p class="muted" style="margin-bottom: 8px;">
+          1 Hr Rate = Monthly Salary &divide; (Allocated Days &times; Shift Hrs). Negative Net Extra/Less is deducted; positive Extra time carries forward to next month.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Employee Name</th>
+                <th>Monthly Salary</th>
+                <th>Allocated Days</th>
+                <th>Working Days</th>
+                <th>Working Hours</th>
+                <th>1 Hr Rate</th>
+                <th>Prev Carry</th>
+                <th>Current Extra / Less</th>
+                <th>Net Extra / Less</th>
+                <th>Extra / Less Amt</th>
+                <th>Carry Next Month</th>
+                <th>Deduction</th>
+                <th>Net Payable</th>
+              </tr>
+            </thead>
+            <tbody id="monthly-salary-tbody">
+              <tr>
+                <td colspan="13" class="muted">No salary records for this month yet.</td>
               </tr>
             </tbody>
           </table>
@@ -304,6 +346,35 @@
             All dates
           </label>
           <button id="export-btn" type="button" class="btn btn-primary">Export Excel</button>
+        </div>
+      </section>
+
+      <!-- Employee Queries Card -->
+      <section class="card">
+        <div class="header-bar">
+          <h2 style="margin: 0;">Employee Queries</h2>
+          <div class="actions-row">
+            <span id="queries-pending-badge" class="badge">0 pending</span>
+            <button id="refresh-queries-btn" type="button" class="btn btn-secondary">Refresh</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Employee Name</th>
+                <th>Query Description</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="queries-tbody">
+              <tr>
+                <td colspan="5" class="muted">No employee queries submitted yet.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
@@ -441,11 +512,13 @@
       const holidayCalendarEl = document.getElementById('holiday-calendar');
       const holidaysTbody = document.getElementById('holidays-tbody');
       const monthlySummaryTbody = document.getElementById('monthly-summary-tbody');
+      const monthlySalaryTbody = document.getElementById('monthly-salary-tbody');
 
       const employeeForm = document.getElementById('employee-form');
       const employeeNamesInput = document.getElementById('employee-names-input');
       const employeeEmailInput = document.getElementById('employee-email-input');
       const employeePinInput = document.getElementById('employee-pin-input');
+      const employeeSalaryInput = document.getElementById('employee-salary-input');
       const addEmployeesBtn = document.getElementById('add-employees-btn');
       const employeesCountBadge = document.getElementById('employees-count-badge');
       const employeesTbody = document.getElementById('employees-tbody');
@@ -477,6 +550,9 @@
 
       const auditTbody = document.getElementById('audit-tbody');
       const refreshAuditBtn = document.getElementById('refresh-audit-btn');
+      const queriesPendingBadge = document.getElementById('queries-pending-badge');
+      const refreshQueriesBtn = document.getElementById('refresh-queries-btn');
+      const queriesTbody = document.getElementById('queries-tbody');
 
       const DEFAULT_EMPLOYEE_LINK = new URL('./', window.location.href).href;
       let todayDate = '';
@@ -599,7 +675,10 @@
       function startPolling() {
         stopPolling();
         qrInterval = setInterval(refreshQr, 10000);
-        attendanceInterval = setInterval(refreshAttendance, 5000);
+        attendanceInterval = setInterval(() => {
+          refreshAttendance();
+          refreshQueries();
+        }, 5000);
       }
 
       function stopPolling() {
@@ -686,6 +765,7 @@
           refreshAttendance(),
           refreshMonthlyReport(),
           refreshEmployees(),
+          refreshQueries(),
           refreshAuditLogs()
         ]);
         startPolling();
@@ -969,6 +1049,7 @@
         }
 
         monthlySummaryTbody.textContent = '';
+        monthlySalaryTbody.textContent = '';
         if (!data.employees || data.employees.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
@@ -977,6 +1058,14 @@
           td.textContent = 'No attendance records for this month yet.';
           tr.appendChild(td);
           monthlySummaryTbody.appendChild(tr);
+
+          const salTr = document.createElement('tr');
+          const salTd = document.createElement('td');
+          salTd.colSpan = 13;
+          salTd.className = 'muted';
+          salTd.textContent = 'No salary records for this month yet.';
+          salTr.appendChild(salTd);
+          monthlySalaryTbody.appendChild(salTr);
         } else {
           for (const emp of data.employees) {
             const tr = document.createElement('tr');
@@ -1001,6 +1090,33 @@
               tr.appendChild(td);
             }
             monthlySummaryTbody.appendChild(tr);
+
+            const salTr = document.createElement('tr');
+            const formatRs = (num) => '₹' + Number(num || 0).toFixed(2);
+            const formatSignedRs = (num) => {
+              const val = Number(num || 0);
+              return (val > 0 ? '+₹' : val < 0 ? '-₹' : '₹') + Math.abs(val).toFixed(2);
+            };
+            for (const val of [
+              emp.employeeName,
+              formatRs(emp.monthlySalary),
+              emp.allocatedWorkingDays,
+              emp.totalWorkingDays,
+              emp.totalWorkingHoursFormatted || '0h 00m',
+              formatRs(emp.hourlyRate),
+              emp.prevCarryFormatted || '0h 00m (0m)',
+              extraLessLabel,
+              emp.netExtraLessFormatted || extraLessLabel,
+              formatSignedRs(emp.extraLessAmount),
+              emp.carryNextFormatted || '0h 00m (0m)',
+              formatRs(emp.salaryDeduction),
+              formatRs(emp.netPayableSalary)
+            ]) {
+              const td = document.createElement('td');
+              td.textContent = String(val);
+              salTr.appendChild(td);
+            }
+            monthlySalaryTbody.appendChild(salTr);
           }
         }
       }
@@ -1082,7 +1198,7 @@
         if (list.length === 0) {
           const tr = document.createElement('tr');
           const td = document.createElement('td');
-          td.colSpan = 4;
+          td.colSpan = 5;
           td.className = 'muted';
           td.textContent = 'No specific names added yet (all valid names allowed).';
           tr.appendChild(td);
@@ -1121,6 +1237,10 @@
           pinTd.appendChild(pinBadge);
           tr.appendChild(pinTd);
 
+          const salaryTd = document.createElement('td');
+          salaryTd.textContent = '₹' + Number(emp.monthlySalary || 0).toFixed(2);
+          tr.appendChild(salaryTd);
+
           const actionTd = document.createElement('td');
           const rowActions = document.createElement('div');
           rowActions.className = 'actions-row';
@@ -1131,6 +1251,9 @@
           );
           rowActions.appendChild(
             makeSmallButton('Edit PIN', () => editEmployeePin(emp))
+          );
+          rowActions.appendChild(
+            makeSmallButton('Edit Salary', () => editEmployeeSalary(emp))
           );
           rowActions.appendChild(
             makeSmallButton('Copy Report Link', () => copyEmployeeReportLink(emp))
@@ -1146,6 +1269,37 @@
           tr.appendChild(actionTd);
 
           employeesTbody.appendChild(tr);
+        }
+      }
+
+      async function editEmployeeSalary(emp) {
+        const nextSalary = window.prompt(
+          'Enter Monthly Salary (₹) for ' + emp.displayName + ':',
+          String(Number(emp.monthlySalary || 0))
+        );
+        if (nextSalary === null) return;
+        const val = Number(nextSalary.trim());
+        if (!Number.isFinite(val) || val < 0) {
+          showDashError('Monthly salary must be 0 or a positive amount.');
+          return;
+        }
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('api/admin/employees/' + encodeURIComponent(emp.nameKey), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ monthlySalary: val })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showDashError(data.error || 'Could not update salary');
+            return;
+          }
+          showDashSuccess('Updated salary for "' + emp.displayName + '" to ₹' + val.toFixed(2) + '.');
+          await Promise.all([refreshEmployees(), refreshMonthlyReport(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while updating salary');
         }
       }
 
@@ -1309,15 +1463,20 @@
         const raw = employeeNamesInput.value.trim();
         const emailVal = employeeEmailInput.value.trim();
         const pinVal = employeePinInput.value.trim();
+        const salaryVal = employeeSalaryInput.value.trim();
         if (!raw) return;
         showDashError('');
         showDashSuccess('');
         addEmployeesBtn.disabled = true;
         try {
+          const payload = { names: raw, email: emailVal, accessPin: pinVal };
+          if (salaryVal !== '') {
+            payload.monthlySalary = Number(salaryVal);
+          }
           const res = await fetch('api/admin/employees', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ names: raw, email: emailVal, accessPin: pinVal })
+            body: JSON.stringify(payload)
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -1327,10 +1486,11 @@
           employeeNamesInput.value = '';
           employeeEmailInput.value = '';
           employeePinInput.value = '';
+          employeeSalaryInput.value = '';
           const addedCount = (data.added && data.added.length) || 0;
           showDashSuccess('Saved ' + addedCount + ' employee name(s) to allowlist.');
           renderEmployees(data);
-          await refreshAuditLogs();
+          await Promise.all([refreshMonthlyReport(), refreshAuditLogs()]);
         } catch (_err) {
           showDashError('Network error while saving employee names');
         } finally {
@@ -1343,7 +1503,7 @@
         cfgCompanyName.value = s.companyName || 'Daily Attendance';
         cfgLogoUrl.value = s.logoUrl || '';
         cfgInTime.value = s.expectedInTime || '10:00';
-        cfgLunchMin.value = s.lunchMinWindowMinutes ?? 0;
+        cfgLunchMin.value = s.lunchMinWindowMinutes ?? 60;
         cfgShiftMin.value = s.standardShiftMinutes ?? 480;
         cfgFullMin.value = s.fullDayMinMinutes ?? 450;
         cfgHalfMin.value = s.halfDayMinMinutes ?? 240;
@@ -1491,7 +1651,112 @@
         }
       });
 
+      function renderQueries(data) {
+        const list = (data && data.queries) || [];
+        const pending = (data && typeof data.pendingCount === 'number')
+          ? data.pendingCount
+          : list.filter((q) => q.status === 'pending').length;
+        queriesPendingBadge.textContent = pending + ' pending';
+        queriesTbody.innerHTML = '';
+        if (list.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.className = 'muted';
+          td.textContent = 'No employee queries submitted yet.';
+          tr.appendChild(td);
+          queriesTbody.appendChild(tr);
+          return;
+        }
+        for (const q of list) {
+          const tr = document.createElement('tr');
+          const tdTime = document.createElement('td');
+          tdTime.textContent = q.createdAt ? new Date(q.createdAt).toLocaleString() : '—';
+          const tdName = document.createElement('td');
+          tdName.textContent = q.employeeName;
+          const tdMsg = document.createElement('td');
+          tdMsg.textContent = q.message;
+          const tdStatus = document.createElement('td');
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = q.status === 'resolved' ? 'Resolved' : 'Pending';
+          tdStatus.appendChild(badge);
+          const tdAct = document.createElement('td');
+          const actions = document.createElement('div');
+          actions.className = 'actions-row';
+          actions.style.gap = '6px';
+          if (q.status !== 'resolved') {
+            actions.appendChild(
+              makeSmallButton('Resolve', () => resolveEmployeeQuery(q.id))
+            );
+          }
+          actions.appendChild(
+            makeSmallButton('Delete', () => deleteEmployeeQuery(q.id))
+          );
+          tdAct.appendChild(actions);
+          tr.appendChild(tdTime);
+          tr.appendChild(tdName);
+          tr.appendChild(tdMsg);
+          tr.appendChild(tdStatus);
+          tr.appendChild(tdAct);
+          queriesTbody.appendChild(tr);
+        }
+      }
+
+      async function refreshQueries() {
+        try {
+          const res = await fetch('api/admin/queries?limit=50', { cache: 'no-store' });
+          if (res.status === 401) {
+            showLogin();
+            return;
+          }
+          if (!res.ok) return;
+          renderQueries(await res.json());
+        } catch (_err) {
+          // Ignore transient poll errors
+        }
+      }
+
+      async function resolveEmployeeQuery(id) {
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('api/admin/queries/' + encodeURIComponent(id) + '/resolve', {
+            method: 'POST'
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            showDashError(data.error || 'Could not resolve query');
+            return;
+          }
+          showDashSuccess('Marked query #' + id + ' as resolved.');
+          await Promise.all([refreshQueries(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while resolving query');
+        }
+      }
+
+      async function deleteEmployeeQuery(id) {
+        showDashError('');
+        showDashSuccess('');
+        try {
+          const res = await fetch('api/admin/queries/' + encodeURIComponent(id), {
+            method: 'DELETE'
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            showDashError(data.error || 'Could not delete query');
+            return;
+          }
+          showDashSuccess('Deleted query #' + id + '.');
+          await Promise.all([refreshQueries(), refreshAuditLogs()]);
+        } catch (_err) {
+          showDashError('Network error while deleting query');
+        }
+      }
+
       refreshAuditBtn.addEventListener('click', refreshAuditLogs);
+      refreshQueriesBtn.addEventListener('click', refreshQueries);
 
       holidayMonthInput.addEventListener('change', () => {
         refreshMonthlyReport();

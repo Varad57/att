@@ -45,7 +45,16 @@ CREATE TABLE IF NOT EXISTS allowed_employees (
   email VARCHAR(160) NOT NULL DEFAULT '',
   report_token VARCHAR(64) NOT NULL DEFAULT '',
   access_pin VARCHAR(16) NOT NULL DEFAULT '',
+  monthly_salary DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS employee_carryforward (
+  month_str VARCHAR(7) NOT NULL,
+  name_key VARCHAR(100) NOT NULL,
+  carry_minutes INT NOT NULL DEFAULT 0,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (month_str, name_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS company_settings (
@@ -53,7 +62,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   company_name VARCHAR(120) NOT NULL,
   logo_url VARCHAR(500) NOT NULL DEFAULT '',
   expected_in_time VARCHAR(5) NOT NULL DEFAULT '10:00',
-  lunch_min_window_min INT NOT NULL DEFAULT 0,
+  lunch_min_window_min INT NOT NULL DEFAULT 60,
   standard_shift_min INT NOT NULL DEFAULT 480,
   full_day_min_min INT NOT NULL DEFAULT 450,
   half_day_min_min INT NOT NULL DEFAULT 240,
@@ -71,4 +80,16 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   ip_address VARCHAR(64) NOT NULL DEFAULT '',
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   INDEX idx_audit_created (created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS employee_queries (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  employee_name VARCHAR(100) NOT NULL,
+  name_key VARCHAR(100) NOT NULL,
+  message VARCHAR(300) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending',
+  session_id VARCHAR(64) NOT NULL DEFAULT '',
+  device_id VARCHAR(120) NOT NULL DEFAULT '',
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_queries_status_created (status, created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

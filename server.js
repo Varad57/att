@@ -8,6 +8,7 @@ const { createHolidayStore } = require('./src/holidays');
 const { createEmployeeStore } = require('./src/employees');
 const { createSettingsStore } = require('./src/settings');
 const { createAuditStore } = require('./src/audit');
+const { createQueryStore } = require('./src/queries');
 const { createApp } = require('./src/routes');
 
 function buildApp() {
@@ -19,6 +20,7 @@ function buildApp() {
   const employeeStore = createEmployeeStore(db);
   const settingsStore = createSettingsStore(db, config);
   const auditStore = createAuditStore(db);
+  const queryStore = createQueryStore(db);
   const app = createApp(config, {
     db,
     sessionStore,
@@ -26,7 +28,8 @@ function buildApp() {
     holidayStore,
     employeeStore,
     settingsStore,
-    auditStore
+    auditStore,
+    queryStore
   });
   return {
     app,
@@ -37,7 +40,8 @@ function buildApp() {
     holidayStore,
     employeeStore,
     settingsStore,
-    auditStore
+    auditStore,
+    queryStore
   };
 }
 
@@ -51,7 +55,8 @@ async function startServer() {
     holidayStore,
     employeeStore,
     settingsStore,
-    auditStore
+    auditStore,
+    queryStore
   } = buildApp();
 
   const server = await new Promise((resolve, reject) => {
@@ -71,7 +76,8 @@ async function startServer() {
         holidayStore.init(),
         employeeStore.init(),
         settingsStore.init(),
-        auditStore.init()
+        auditStore.init(),
+        queryStore.init()
       ])
     )
     .catch((err) => {
@@ -88,7 +94,8 @@ async function startServer() {
     holidayStore,
     employeeStore,
     settingsStore,
-    auditStore
+    auditStore,
+    queryStore
   };
 }
 

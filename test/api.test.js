@@ -12,6 +12,7 @@ const { createHolidayStore } = require('../src/holidays');
 const { createEmployeeStore } = require('../src/employees');
 const { createSettingsStore } = require('../src/settings');
 const { createAuditStore } = require('../src/audit');
+const { createQueryStore } = require('../src/queries');
 const { createApp } = require('../src/routes');
 const { generateQrToken, generateStaticQrToken, getSlot } = require('../src/token');
 const { createMockMysql } = require('./helpers/mockMysql');
@@ -41,6 +42,7 @@ function createTestContext(overrides = {}) {
   const employeeStore = createEmployeeStore(db);
   const settingsStore = createSettingsStore(db, config);
   const auditStore = createAuditStore(db);
+  const queryStore = createQueryStore(db);
 
   return {
     config,
@@ -51,6 +53,7 @@ function createTestContext(overrides = {}) {
     employeeStore,
     settingsStore,
     auditStore,
+    queryStore,
     async start(appOptions = {}) {
       await Promise.all([
         sessionStore.init(),
@@ -58,7 +61,8 @@ function createTestContext(overrides = {}) {
         holidayStore.init(),
         employeeStore.init(),
         settingsStore.init(),
-        auditStore.init()
+        auditStore.init(),
+        queryStore.init()
       ]);
       const app = createApp(
         config,
@@ -69,7 +73,8 @@ function createTestContext(overrides = {}) {
           holidayStore,
           employeeStore,
           settingsStore,
-          auditStore
+          auditStore,
+          queryStore
         },
         appOptions
       );
@@ -1575,5 +1580,270 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(summaryWs.getRow(2).getCell(11).value, 0);
     assert.equal(summaryWs.getRow(2).getCell(12).value, 0);
     assert.equal(summaryWs.getRow(2).getCell(13).value, '0h 00m (0m)');
+  });
+
+  it('computes employee salaries, lunch late minutes, carry-forward across months, and exports Salary Sheet Excel', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+
+    // Add Varad Upadhye with 20,000 salary and Ajay Kumar then update Ajay salary to 20,000
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/admin/employees`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ name: 'Varad Upadhye', monthlySalary: 20000 })
+        })
+      ).status,
+      201
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/admin/employees`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ name: 'Ajay Kumar' })
+        })
+      ).status,
+      201
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/admin/employees/ajaykumar`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({ monthlySalary: 20000 })
+        })
+      ).status,
+      200
+    );
+
+    // Month 1 (2026-11): 30 days, 5 Sundays -> 25 allocated days (200h) => 1 Hr Rate = 100
+    await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-11' })
+    });
+
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+
+    // Varad in 2026-11: 10:00 -> 13:00 -> 14:00 -> 21:00 IST => 10h worked (+120m extra)
+    for (const [isoUtc, punchType] of [
+      ['2026-11-02T04:30:00.000Z', 'in-time'],
+      ['2026-11-02T07:30:00.000Z', 'lunch-out-time'],
+      ['2026-11-02T08:30:00.000Z', 'lunch-in-time'],
+      ['2026-11-02T15:30:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Varad Upadhye',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'sal-dev-v1',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
+
+    // Ajay in 2026-11: 10:00 -> 13:00 -> 14:15 (75m lunch => 15m lunch late) -> 18:45 IST => 7.5h worked (-30m less)
+    for (const [isoUtc, punchType] of [
+      ['2026-11-02T04:30:00.000Z', 'in-time'],
+      ['2026-11-02T07:30:00.000Z', 'lunch-out-time'],
+      ['2026-11-02T08:45:00.000Z', 'lunch-in-time'],
+      ['2026-11-02T13:15:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Ajay Kumar',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'sal-dev-a1',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
+
+    const novRes = await fetch(`${baseUrl}/api/admin/holidays?month=2026-11`, {
+      headers: { cookie }
+    });
+    assert.equal(novRes.status, 200);
+    const novData = await novRes.json();
+    assert.equal(novData.allocatedWorkingDays, 25);
+    const novAjay = novData.employees.find((e) => e.employeeName === 'Ajay Kumar');
+    const novVarad = novData.employees.find((e) => e.employeeName === 'Varad Upadhye');
+    assert.equal(novAjay.hourlyRate, 100);
+    assert.equal(novAjay.lateCount, 1);
+    assert.equal(novAjay.totalLateMinutes, 15);
+    assert.equal(novAjay.netExtraLessMinutes, -30);
+    assert.equal(novAjay.salaryDeduction, 50);
+    assert.equal(novAjay.carryNextMinutes, 0);
+    assert.equal(novAjay.netPayableSalary, 750);
+
+    assert.equal(novVarad.hourlyRate, 100);
+    assert.equal(novVarad.netExtraLessMinutes, 120);
+    assert.equal(novVarad.salaryDeduction, 0);
+    assert.equal(novVarad.carryNextMinutes, 120);
+    assert.equal(novVarad.netPayableSalary, 800);
+
+    // Month 2 (2026-12): 31 days, 6 holidays -> 25 allocated days (200h) => 1 Hr Rate = 100
+    await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-12' })
+    });
+    await fetch(`${baseUrl}/api/admin/holidays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ date: '2026-12-25', label: 'Christmas' })
+    });
+    await fetch(`${baseUrl}/api/admin/holidays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ date: '2026-12-31', label: 'Year End' })
+    });
+
+    // Varad in 2026-12: 7.5h worked (-30m less), offset by +120m carry from Nov => Net +90m, 0 deduction
+    for (const [isoUtc, punchType] of [
+      ['2026-12-02T04:30:00.000Z', 'in-time'],
+      ['2026-12-02T07:30:00.000Z', 'lunch-out-time'],
+      ['2026-12-02T08:30:00.000Z', 'lunch-in-time'],
+      ['2026-12-02T13:00:00.000Z', 'out-time']
+    ]) {
+      await ctx.attendanceStore.appendAttendanceIfAllowed({
+        name: 'Varad Upadhye',
+        punchType,
+        lat: 28.6139,
+        lng: 77.209,
+        distanceMeters: 10,
+        accuracy: 10,
+        deviceId: 'sal-dev-v2',
+        sessionId: active.id,
+        timestamp: Date.parse(isoUtc)
+      });
+    }
+
+    const decRes = await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
+      headers: { cookie }
+    });
+    const decData = await decRes.json();
+    const decVarad = decData.employees.find((e) => e.employeeName === 'Varad Upadhye');
+    assert.equal(decVarad.prevCarryMinutes, 120);
+    assert.equal(decVarad.totalExtraLessMinutes, -30);
+    assert.equal(decVarad.netExtraLessMinutes, 90);
+    assert.equal(decVarad.salaryDeduction, 0);
+    assert.equal(decVarad.carryNextMinutes, 90);
+    assert.equal(decVarad.netPayableSalary, 800);
+
+    const expRes = await fetch(`${baseUrl}/api/admin/export?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(expRes.status, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await expRes.arrayBuffer()));
+    const salaryWs = wb.getWorksheet('Salary Sheet');
+    assert.ok(salaryWs);
+    // Row 2 = Ajay Kumar (0 worked in Dec), Row 3 = Varad Upadhye
+    assert.equal(salaryWs.getRow(3).getCell(1).value, 'Varad Upadhye');
+    assert.equal(salaryWs.getRow(3).getCell(2).value, 20000);
+    assert.equal(salaryWs.getRow(3).getCell(5).value, '7h 30m');
+    assert.equal(salaryWs.getRow(3).getCell(6).value, 100);
+    assert.equal(salaryWs.getRow(3).getCell(7).value, '+2h 00m (+120m)');
+    assert.equal(salaryWs.getRow(3).getCell(9).value, '+1h 30m (+90m)');
+    assert.equal(salaryWs.getRow(3).getCell(12).value, 0);
+    assert.equal(salaryWs.getRow(3).getCell(13).value, 800);
+  });
+
+  it('allows employees to submit a short query and lets admin view, resolve, and delete queries', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+    await fetch(`${baseUrl}/api/admin/employees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ name: 'Varad Upadhye' })
+    });
+
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const tok = generateStaticQrToken(active.secret, active.id);
+
+    // Invalid short message rejected
+    const tooShort = await fetch(`${baseUrl}/api/queries`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Varad Upadhye',
+        message: 'hi'
+      })
+    });
+    assert.equal(tooShort.status, 400);
+
+    // Non-allowlisted employee rejected
+    const unknownEmp = await fetch(`${baseUrl}/api/queries`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'Stranger Person',
+        message: 'GPS not working properly'
+      })
+    });
+    assert.equal(unknownEmp.status, 403);
+
+    // Valid employee query created (even matching ignore-case/spaces)
+    const okRes = await fetch(`${baseUrl}/api/queries`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: active.id,
+        token: tok,
+        name: 'varadupadhye',
+        deviceId: 'dev-q1',
+        message: 'Forgot Out Time punch yesterday at 6:30 PM'
+      })
+    });
+    assert.equal(okRes.status, 201);
+    const created = await okRes.json();
+    assert.equal(created.query.employeeName, 'Varad Upadhye');
+    assert.equal(created.query.status, 'pending');
+
+    // Admin fetches queries
+    const listRes = await fetch(`${baseUrl}/api/admin/queries`, { headers: { cookie } });
+    assert.equal(listRes.status, 200);
+    const listed = await listRes.json();
+    assert.equal(listed.pendingCount, 1);
+    assert.equal(listed.queries.length, 1);
+    assert.equal(listed.queries[0].message, 'Forgot Out Time punch yesterday at 6:30 PM');
+
+    // Admin resolves query
+    const resResolve = await fetch(`${baseUrl}/api/admin/queries/${created.query.id}/resolve`, {
+      method: 'POST',
+      headers: { cookie }
+    });
+    assert.equal(resResolve.status, 200);
+
+    const afterResolve = await (await fetch(`${baseUrl}/api/admin/queries`, { headers: { cookie } })).json();
+    assert.equal(afterResolve.pendingCount, 0);
+    assert.equal(afterResolve.queries[0].status, 'resolved');
+
+    // Admin deletes query
+    const resDel = await fetch(`${baseUrl}/api/admin/queries/${created.query.id}`, {
+      method: 'DELETE',
+      headers: { cookie }
+    });
+    assert.equal(resDel.status, 200);
+    const afterDel = await (await fetch(`${baseUrl}/api/admin/queries`, { headers: { cookie } })).json();
+    assert.equal(afterDel.queries.length, 0);
   });
 });

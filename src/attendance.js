@@ -261,7 +261,8 @@ function createAttendanceStore(db, timezone) {
     punchType,
     rules,
     companyName,
-    registeredEmployees
+    registeredEmployees,
+    previousCarryMap
   } = {}) {
     const { monthStr, daysInMonth } = getMonthRange(month);
     const rows = await getRows({ month: monthStr, punchType });
@@ -273,7 +274,8 @@ function createAttendanceStore(db, timezone) {
       punchType,
       rules,
       companyName,
-      registeredEmployees
+      registeredEmployees,
+      previousCarryMap
     });
   }
 

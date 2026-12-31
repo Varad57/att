@@ -9,7 +9,7 @@ const EMPLOYEE_PIN_PATTERN = /^\d{4}$/;
 
 const DEFAULT_SHIFT_RULES = Object.freeze({
   expectedInTime: '10:00',
-  lunchMinWindowMinutes: 0,
+  lunchMinWindowMinutes: 60,
   standardShiftMinutes: 480,
   fullDayMinMinutes: 450,
   halfDayMinMinutes: 240,

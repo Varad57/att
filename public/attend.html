@@ -120,6 +120,30 @@
               </button>
             </div>
           </div>
+
+          <button id="raise-query-btn" type="button" class="btn btn-secondary btn-block" style="margin-top: 10px;" disabled>
+            Raise Query / Issue
+          </button>
+          <div id="query-success-box" class="alert alert-success hidden" style="margin-top: 10px; margin-bottom: 0;" role="status"></div>
+          <div id="query-box" class="pin-box hidden">
+            <div class="field" style="margin-bottom: 10px;">
+              <label for="query-message-input">Short Query Description (3–300 chars)</label>
+              <textarea
+                id="query-message-input"
+                rows="3"
+                maxlength="300"
+                placeholder="Write your issue in short (e.g. Forgot Out punch yesterday, GPS showing wrong distance)..."
+              ></textarea>
+            </div>
+            <div class="actions-row">
+              <button id="send-query-btn" type="button" class="btn btn-primary" style="flex: 1;">
+                Send Query
+              </button>
+              <button id="cancel-query-btn" type="button" class="btn btn-secondary">
+                Cancel
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -180,6 +204,12 @@
       const reportPinInput = document.getElementById('report-pin-input');
       const unlockReportBtn = document.getElementById('unlock-report-btn');
       const cancelPinBtn = document.getElementById('cancel-pin-btn');
+      const raiseQueryBtn = document.getElementById('raise-query-btn');
+      const querySuccessBox = document.getElementById('query-success-box');
+      const queryBox = document.getElementById('query-box');
+      const queryMessageInput = document.getElementById('query-message-input');
+      const sendQueryBtn = document.getElementById('send-query-btn');
+      const cancelQueryBtn = document.getElementById('cancel-query-btn');
 
       let coords = null;
       let isSubmitting = false;
@@ -463,6 +493,7 @@
           !nameValid ||
           !getSelectedPunchType();
         seeReportBtn.disabled = isSubmitting || !sessionId || !token || !nameValid;
+        raiseQueryBtn.disabled = isSubmitting || !sessionId || !token || !nameValid;
       }
 
       function stopLocationWatch() {
@@ -676,6 +707,65 @@
         if (e.key === 'Enter') {
           e.preventDefault();
           handleUnlockReport();
+        }
+      });
+
+      raiseQueryBtn.addEventListener('click', () => {
+        const entered = getEnteredName();
+        if (!entered || !sessionId || !token) return;
+        showError('');
+        querySuccessBox.classList.add('hidden');
+        pinPromptBox.classList.add('hidden');
+        queryBox.classList.remove('hidden');
+        queryMessageInput.focus();
+      });
+
+      cancelQueryBtn.addEventListener('click', () => {
+        queryBox.classList.add('hidden');
+        queryMessageInput.value = '';
+      });
+
+      sendQueryBtn.addEventListener('click', async () => {
+        const entered = getEnteredName();
+        const message = queryMessageInput.value.trim();
+        if (!entered) {
+          showError('Please enter or select your name first.');
+          return;
+        }
+        if (message.length < 3 || message.length > 300) {
+          showError('Please enter a short query description (3 to 300 characters).');
+          return;
+        }
+        showError('');
+        querySuccessBox.classList.add('hidden');
+        sendQueryBtn.disabled = true;
+        sendQueryBtn.textContent = 'Sending...';
+        try {
+          const res = await fetch('api/queries', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId,
+              token,
+              name: entered,
+              message,
+              deviceId: getDeviceId()
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showError(data.error || 'Could not send query.');
+            return;
+          }
+          queryMessageInput.value = '';
+          queryBox.classList.add('hidden');
+          querySuccessBox.textContent = 'Query sent to Admin (' + (data.query && data.query.employeeName ? data.query.employeeName : entered) + ').';
+          querySuccessBox.classList.remove('hidden');
+        } catch (_err) {
+          showError('Network error while sending query.');
+        } finally {
+          sendQueryBtn.disabled = false;
+          sendQueryBtn.textContent = 'Send Query';
         }
       });
 
