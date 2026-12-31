@@ -8,10 +8,10 @@ const DAILY_LOG_SHEET = 'Daily Log';
 const HOLIDAYS_SHEET = 'Holidays';
 
 const EXPECTED_IN_MINUTES = 10 * 60; // 10:00 AM constant
-const LUNCH_MIN_WINDOW_MINUTES = 60; // Minimum 1-hour lunch break window
+const LUNCH_MIN_WINDOW_MINUTES = 0; // Pure (Lunch Out - In) + (Out - Lunch In) by default
 const FULL_DAY_MINUTES = 8 * 60; // Standard 8-hour shift for extra/less calculation
 const FULL_DAY_MIN_MINUTES = 7 * 60 + 30; // >= 7 hrs 30 min (7.5 hrs) -> 1 full day
-const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to 5 hours -> 0.5 half day
+const HALF_DAY_MIN_MINUTES = 4 * 60; // 4 to 5 hours -> 0.5 half day (240 min benchmark)
 const HALF_DAY_MAX_MINUTES = 5 * 60;
 
 const TYPE_SHEETS = [
@@ -42,8 +42,8 @@ const DAILY_LOG_COLUMNS = [
   { header: 'Lunch In Time', key: 'lunchInTime', width: 15 },
   { header: 'Out Time', key: 'outTime', width: 12 },
   { header: 'Late (min)', key: 'lateMinutes', width: 12 },
-  { header: 'Worked Hours', key: 'workedHours', width: 14 },
-  { header: 'Extra / Less (min)', key: 'extraLessMinutes', width: 18 },
+  { header: 'Worked Time', key: 'workedFormatted', width: 14 },
+  { header: 'Extra / Less', key: 'extraLessFormatted', width: 18 },
   { header: 'Day Status', key: 'dayStatus', width: 14 },
   { header: 'Day Credit', key: 'dayCredit', width: 12 }
 ];
@@ -61,7 +61,7 @@ const SUMMARY_COLUMNS = [
   { header: 'Leave', key: 'leaveDays', width: 12 },
   { header: 'Late Count', key: 'lateCount', width: 13 },
   { header: 'Total Late (min)', key: 'totalLateMinutes', width: 16 },
-  { header: 'Extra / Less (min)', key: 'totalExtraLessMinutes', width: 18 }
+  { header: 'Extra / Less', key: 'totalExtraLessFormatted', width: 20 }
 ];
 
 const HOLIDAY_COLUMNS = [
@@ -169,6 +169,25 @@ function addAttendanceWorksheet(workbook, sheetName, rows) {
   return sheet;
 }
 
+function formatDurationHm(totalMinutes) {
+  const safe = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+}
+
+function formatSignedDurationHm(totalMinutes) {
+  const val = Math.round(Number(totalMinutes) || 0);
+  if (val === 0) {
+    return '0h 00m (0m)';
+  }
+  const sign = val > 0 ? '+' : '-';
+  const abs = Math.abs(val);
+  const hrs = Math.floor(abs / 60);
+  const mins = abs % 60;
+  return `${sign}${hrs}h ${String(mins).padStart(2, '0')}m (${sign}${abs}m)`;
+}
+
 function resolveShiftRules(rules) {
   if (!rules || typeof rules !== 'object') {
     return {
@@ -268,22 +287,24 @@ function buildDailyAttendanceRecords(rows, rules) {
 
     let dayCredit = 0;
     let dayStatus = 'Incomplete';
+    let extraLessMinutes = 0;
     if (workedMinutes !== null) {
       if (workedMinutes >= shift.fullDayMinMinutes) {
         dayCredit = 1;
         dayStatus = 'Full Day';
+        extraLessMinutes = workedMinutes - shift.standardShiftMinutes;
       } else if (
         workedMinutes >= shift.halfDayMinMinutes &&
         workedMinutes <= shift.halfDayMaxMinutes
       ) {
         dayCredit = 0.5;
         dayStatus = 'Half Day';
+        extraLessMinutes = workedMinutes - shift.halfDayMinMinutes;
       }
     }
 
+    const totalWorkedMinutes = workedMinutes !== null ? workedMinutes : 0;
     const workedHours = workedMinutes !== null ? Number((workedMinutes / 60).toFixed(2)) : 0;
-    const extraLessMinutes =
-      workedMinutes !== null ? workedMinutes - shift.standardShiftMinutes : 0;
 
     records.push({
       date: rec.date,
@@ -294,9 +315,11 @@ function buildDailyAttendanceRecords(rows, rules) {
       lunchInTime,
       outTime,
       lateMinutes,
-      workedMinutes: workedMinutes || 0,
+      workedMinutes: totalWorkedMinutes,
       workedHours,
+      workedFormatted: formatDurationHm(totalWorkedMinutes),
       extraLessMinutes,
+      extraLessFormatted: formatSignedDurationHm(extraLessMinutes),
       hasCompletedPair: workedMinutes !== null,
       dayStatus,
       dayCredit
@@ -350,7 +373,7 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
       emp.totalLateMinutes += rec.lateMinutes;
     }
 
-    if (rec.hasCompletedPair) {
+    if (rec.dayCredit === 1 || rec.dayCredit === 0.5) {
       emp.totalExtraLessMinutes += rec.extraLessMinutes;
     }
   }
@@ -373,7 +396,8 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
         leaveDays,
         lateCount: emp.lateCount,
         totalLateMinutes: emp.totalLateMinutes,
-        totalExtraLessMinutes: emp.totalExtraLessMinutes
+        totalExtraLessMinutes: emp.totalExtraLessMinutes,
+        totalExtraLessFormatted: formatSignedDurationHm(emp.totalExtraLessMinutes)
       };
     });
 
@@ -399,8 +423,10 @@ function addDailyLogWorksheet(workbook, dailyRecords) {
       lunchInTime: rec.lunchInTime,
       outTime: rec.outTime,
       lateMinutes: rec.lateMinutes,
-      workedHours: rec.workedHours,
-      extraLessMinutes: rec.extraLessMinutes,
+      workedHours: rec.workedFormatted,
+      workedFormatted: rec.workedFormatted,
+      extraLessMinutes: rec.extraLessFormatted,
+      extraLessFormatted: rec.extraLessFormatted,
       dayStatus: rec.dayStatus,
       dayCredit: rec.dayCredit
     });
@@ -504,6 +530,8 @@ module.exports = {
   sanitizeForExcel,
   normalizeEmployeeKey,
   parseTimeToMinutes,
+  formatDurationHm,
+  formatSignedDurationHm,
   formatInTimezone,
   getTodayDateString,
   buildDailyAttendanceRecords,

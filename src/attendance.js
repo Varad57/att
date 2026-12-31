@@ -11,6 +11,7 @@ const {
 const { getMonthRange } = require('./holidays');
 
 const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
+const HALF_DAY_SEQUENCE = ['in-time', 'out-time'];
 const PUNCH_TYPES = PUNCH_SEQUENCE;
 
 const PUNCH_LABELS = {
@@ -20,9 +21,16 @@ const PUNCH_LABELS = {
   'lunch-in-time': 'Lunch In Time'
 };
 
-function getNextRequiredPunchType(markedTypes) {
+function getNextRequiredPunchType(markedTypes, dayMode = 'full') {
   const set = new Set(Array.isArray(markedTypes) ? markedTypes : []);
-  return PUNCH_SEQUENCE.find((type) => !set.has(type)) || null;
+  if (set.has('out-time')) {
+    return null;
+  }
+  const sequence =
+    dayMode === 'half' && !set.has('lunch-out-time') && !set.has('lunch-in-time')
+      ? HALF_DAY_SEQUENCE
+      : PUNCH_SEQUENCE;
+  return sequence.find((type) => !set.has(type)) || null;
 }
 
 const normalizeName = normalizeEmployeeKey;
@@ -67,6 +75,7 @@ function createAttendanceStore(db, timezone) {
     const maxDaily =
       typeof entry.maxDaily === 'number' && entry.maxDaily > 0 ? entry.maxDaily : 4;
     const cookieTypes = Array.isArray(entry.cookieTypes) ? entry.cookieTypes : [];
+    const dayMode = entry.dayMode === 'half' ? 'half' : 'full';
 
     return withTransaction(db, async (conn) => {
       const [existingRows] = await conn.query(
@@ -79,7 +88,7 @@ function createAttendanceStore(db, timezone) {
       const combinedDeviceTypes = PUNCH_SEQUENCE.filter(
         (t) => cookieTypes.includes(t) || rowsForDevice.some((r) => r.punch_type === t)
       );
-      const expectedForDevice = getNextRequiredPunchType(combinedDeviceTypes);
+      const expectedForDevice = getNextRequiredPunchType(combinedDeviceTypes, dayMode);
 
       function reject(extra) {
         return {
@@ -89,6 +98,7 @@ function createAttendanceStore(db, timezone) {
           limitReachedForName: false,
           outOfSequence: false,
           outOfSequenceForName: false,
+          dayCompleted: false,
           date,
           punchType,
           ...extra
@@ -101,17 +111,27 @@ function createAttendanceStore(db, timezone) {
       if (combinedDeviceTypes.length >= maxDaily) {
         return reject({ limitReached: true, expectedType: null });
       }
+      if (combinedDeviceTypes.includes('out-time')) {
+        return reject({ dayCompleted: true, expectedType: null });
+      }
 
       const rowsForName = allToday.filter(
         (r) => (r.name_key || normalizeName(r.name)) === normalizedEntryName
       );
       const nameTypes = rowsForName.map((r) => r.punch_type);
-      const expectedForName = getNextRequiredPunchType(nameTypes);
+      const expectedForName = getNextRequiredPunchType(nameTypes, dayMode);
       if (nameTypes.includes(punchType)) {
         return reject({
           duplicateName: true,
           name: entry.name,
           expectedType: expectedForName
+        });
+      }
+      if (nameTypes.includes('out-time')) {
+        return reject({
+          dayCompleted: true,
+          name: entry.name,
+          expectedType: null
         });
       }
       if (rowsForName.length >= maxDaily) {
@@ -261,6 +281,7 @@ function createAttendanceStore(db, timezone) {
 
 module.exports = {
   PUNCH_SEQUENCE,
+  HALF_DAY_SEQUENCE,
   PUNCH_TYPES,
   PUNCH_LABELS,
   getNextRequiredPunchType,

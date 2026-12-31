@@ -257,7 +257,7 @@
 
         <h3 style="font-size: 1rem; margin-bottom: 8px;">Employee Monthly Working Summary</h3>
         <p id="shift-rules-caption" class="muted" style="margin-bottom: 8px;">
-          Expected In Time: 10:00 | Lunch min window: 60 min | &ge; 450 min (7.5h) = 1 day, 240–300 min (4–5h) = 0.5 half-day.
+          Expected In Time: 10:00 | Lunch min window: 0 min | &ge; 450 min (7.5h) = 1 day, 240–300 min (4–5h) = 0.5 half-day.
         </p>
         <div class="table-wrap">
           <table>
@@ -271,7 +271,7 @@
                 <th>Leave</th>
                 <th>Late Count</th>
                 <th>Total Late (min)</th>
-                <th>Extra / Less (min)</th>
+                <th>Extra / Less</th>
               </tr>
             </thead>
             <tbody id="monthly-summary-tbody">
@@ -981,9 +981,10 @@
           for (const emp of data.employees) {
             const tr = document.createElement('tr');
             const extraLessLabel =
-              emp.totalExtraLessMinutes > 0
-                ? '+' + emp.totalExtraLessMinutes
-                : String(emp.totalExtraLessMinutes);
+              emp.totalExtraLessFormatted ||
+              (emp.totalExtraLessMinutes > 0
+                ? '+' + emp.totalExtraLessMinutes + 'm'
+                : String(emp.totalExtraLessMinutes) + 'm');
             for (const val of [
               emp.employeeName,
               emp.allocatedWorkingDays,
@@ -1342,7 +1343,7 @@
         cfgCompanyName.value = s.companyName || 'Daily Attendance';
         cfgLogoUrl.value = s.logoUrl || '';
         cfgInTime.value = s.expectedInTime || '10:00';
-        cfgLunchMin.value = s.lunchMinWindowMinutes ?? 60;
+        cfgLunchMin.value = s.lunchMinWindowMinutes ?? 0;
         cfgShiftMin.value = s.standardShiftMinutes ?? 480;
         cfgFullMin.value = s.fullDayMinMinutes ?? 450;
         cfgHalfMin.value = s.halfDayMinMinutes ?? 240;

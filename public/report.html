@@ -41,8 +41,8 @@
             <div id="stat-breakdown" class="stat-value">0 / 0</div>
           </div>
           <div class="stat-box">
-            <div class="stat-label">Extra / Less (min)</div>
-            <div id="stat-extra" class="stat-value">0</div>
+            <div class="stat-label">Extra / Less</div>
+            <div id="stat-extra" class="stat-value">0h 00m</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">Late Count (min)</div>
@@ -61,7 +61,7 @@
                 <th>Lunch In</th>
                 <th>Out</th>
                 <th>Late (min)</th>
-                <th>Worked (hrs)</th>
+                <th>Worked Time</th>
                 <th>Extra / Less</th>
                 <th>Status</th>
               </tr>
@@ -163,7 +163,8 @@
           statAllocated.textContent = String(s.allocatedWorkingDays);
           statLeaves.textContent = String(s.leaveDays);
           statBreakdown.textContent = s.fullDays + ' / ' + s.halfDays;
-          statExtra.textContent = formatSigned(s.totalExtraLessMinutes) + ' min';
+          statExtra.textContent =
+            s.totalExtraLessFormatted || (formatSigned(s.totalExtraLessMinutes) + ' min');
           statLate.textContent = s.lateCount + ' (' + s.totalLateMinutes + 'm)';
 
           dailyTbody.innerHTML = '';
@@ -186,8 +187,8 @@
                 rec.lunchInTime || '-',
                 rec.outTime || '-',
                 String(rec.lateMinutes),
-                String(rec.workedHours),
-                formatSigned(rec.extraLessMinutes) + 'm',
+                rec.workedFormatted || String(rec.workedHours),
+                rec.extraLessFormatted || (formatSigned(rec.extraLessMinutes) + 'm'),
                 rec.dayStatus
               ]) {
                 const td = document.createElement('td');

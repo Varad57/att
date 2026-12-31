@@ -287,10 +287,11 @@ function createApp(config, services, options = {}) {
       const markedTypes = PUNCH_SEQUENCE.filter(
         (type) => cookieTypes.includes(type) || dbTypes.includes(type)
       );
+      const dayMode = req.query.mode === 'half' ? 'half' : 'full';
       const nextType =
         markedTypes.length >= config.maxDailyPerDevice
           ? null
-          : getNextRequiredPunchType(markedTypes);
+          : getNextRequiredPunchType(markedTypes, dayMode);
 
       const [branding, employeeList] = await Promise.all([
         getEffectiveSettings(settingsStore, config),
@@ -314,7 +315,9 @@ function createApp(config, services, options = {}) {
   // Public: POST /api/attendance
   app.post('/api/attendance', attendanceLimiter, async (req, res, next) => {
     try {
-      const { sessionId, token, name, punchType, deviceId, lat, lng, accuracy } = req.body || {};
+      const { sessionId, token, name, punchType, dayMode, deviceId, lat, lng, accuracy } =
+        req.body || {};
+      const normalizedDayMode = dayMode === 'half' ? 'half' : 'full';
 
       // 1. Name validation
       const trimmedName = cleanDisplayName(name);
@@ -390,7 +393,7 @@ function createApp(config, services, options = {}) {
 
       const todayDate = getTodayDateString(config.timezone);
       const cookieTypes = getDeviceDayCookieTypes(config.appSecret, req.cookies, todayDate);
-      const expectedCookieType = getNextRequiredPunchType(cookieTypes);
+      const expectedCookieType = getNextRequiredPunchType(cookieTypes, normalizedDayMode);
       if (cookieTypes.includes(normalizedPunchType)) {
         return res.status(409).json({
           error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today from this device`,
@@ -403,10 +406,18 @@ function createApp(config, services, options = {}) {
           expectedType: null
         });
       }
+      if (cookieTypes.includes('out-time')) {
+        return res.status(409).json({
+          error: 'Attendance for today is already completed from this device',
+          expectedType: null,
+          dayCompleted: true
+        });
+      }
 
       const result = await attendanceStore.appendAttendanceIfAllowed({
         name: finalName,
         punchType: normalizedPunchType,
+        dayMode: normalizedDayMode,
         lat,
         lng,
         distanceMeters,
@@ -433,6 +444,13 @@ function createApp(config, services, options = {}) {
         return res.status(409).json({
           error: `${PUNCH_LABELS[normalizedPunchType]} attendance already marked today for ${finalName}`,
           expectedType: result.expectedType
+        });
+      }
+      if (result.dayCompleted) {
+        return res.status(409).json({
+          error: `Attendance for today is already completed for ${finalName}`,
+          expectedType: null,
+          dayCompleted: true
         });
       }
       if (result.outOfSequenceForName) {
@@ -465,7 +483,7 @@ function createApp(config, services, options = {}) {
       return res.status(201).json({
         ok: true,
         recordedTypes: result.recordedTypes,
-        nextType: getNextRequiredPunchType(result.recordedTypes),
+        nextType: getNextRequiredPunchType(result.recordedTypes, normalizedDayMode),
         row: {
           date: result.row.date,
           time: result.row.time,

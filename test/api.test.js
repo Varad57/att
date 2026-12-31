@@ -793,7 +793,7 @@ describe('QR and attendance API (MySQL-backed)', () => {
 
     // Record all 4 punches on 2026-12-24 for Priya Nair:
     // 10:00 IST (04:30Z), 13:00 IST (07:30Z), 14:00 IST (08:30Z), 19:00 IST (13:30Z) -> 8 hrs = 1 full day, 0 late, 0 extra
-    // and Rohan Verma: 10:30 IST (05:00Z) to 15:00 IST (09:30Z) -> 4.5 hrs = 0.5 half day, 30m late, -210 extra/less
+    // and Rohan Verma: 10:30 IST (05:00Z) to 15:00 IST (09:30Z) -> 4.5 hrs = 0.5 half day, 30m late, +30m vs 240m Half Day target
     const active = await ctx.sessionStore.ensureActiveSession({
       lat: 28.6139,
       lng: 77.209,
@@ -857,7 +857,8 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(holData.employees[1].totalWorkingDays, 0.5);
     assert.equal(holData.employees[1].lateCount, 1);
     assert.equal(holData.employees[1].totalLateMinutes, 30);
-    assert.equal(holData.employees[1].totalExtraLessMinutes, -210);
+    assert.equal(holData.employees[1].totalExtraLessMinutes, 30);
+    assert.equal(holData.employees[1].totalExtraLessFormatted, '+0h 30m (+30m)');
     assert.equal(holData.employees[1].leaveDays, 25.5);
 
     // Export monthly Excel
@@ -881,7 +882,7 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(summaryWs.getRow(3).getCell(8).value, 0.5);
     assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
     assert.equal(summaryWs.getRow(3).getCell(12).value, 30);
-    assert.equal(summaryWs.getRow(3).getCell(13).value, -210);
+    assert.equal(summaryWs.getRow(3).getCell(13).value, '+0h 30m (+30m)');
     assert.ok(wb.getWorksheet('Daily Log'));
     assert.equal(wb.getWorksheet('Daily Log').rowCount, 3);
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
@@ -1441,5 +1442,94 @@ describe('QR and attendance API (MySQL-backed)', () => {
       `${baseUrl}/api/employee-report?e=varadupadhye&t=${encodeURIComponent(nextToken)}&month=2026-12`
     );
     assert.equal(newLinkAfterReset.status, 200);
+  });
+
+  it('supports Half Day (In & Out) mode via GET /api/attendance/status and POST /api/attendance', async () => {
+    const active = await ctx.sessionStore.ensureActiveSession({
+      lat: 28.6139,
+      lng: 77.209,
+      radius: 100
+    });
+    const sessionId = active.id;
+    const tok = generateStaticQrToken(active.secret, active.id);
+    const deviceId = 'half-day-dev-1';
+
+    // 1. Mark In Time
+    const inRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        token: tok,
+        name: 'Half Day Worker',
+        punchType: 'in-time',
+        dayMode: 'half',
+        deviceId,
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(inRes.status, 201);
+
+    // 2. Check status under mode=half vs mode=full
+    const halfStatus = await (
+      await fetch(
+        `${baseUrl}/api/attendance/status?s=${encodeURIComponent(sessionId)}&t=${encodeURIComponent(tok)}&d=${encodeURIComponent(deviceId)}&mode=half`
+      )
+    ).json();
+    assert.equal(halfStatus.nextType, 'out-time');
+
+    const fullStatus = await (
+      await fetch(
+        `${baseUrl}/api/attendance/status?s=${encodeURIComponent(sessionId)}&t=${encodeURIComponent(tok)}&d=${encodeURIComponent(deviceId)}&mode=full`
+      )
+    ).json();
+    assert.equal(fullStatus.nextType, 'lunch-out-time');
+
+    // 3. Mark Out Time directly with dayMode='half'
+    const outRes = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        token: tok,
+        name: 'Half Day Worker',
+        punchType: 'out-time',
+        dayMode: 'half',
+        deviceId,
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(outRes.status, 201);
+
+    // 4. Day is now completed; further punches (even full-day lunch-out) are blocked
+    const doneStatus = await (
+      await fetch(
+        `${baseUrl}/api/attendance/status?s=${encodeURIComponent(sessionId)}&t=${encodeURIComponent(tok)}&d=${encodeURIComponent(deviceId)}&mode=full`
+      )
+    ).json();
+    assert.equal(doneStatus.nextType, null);
+
+    const extraPunch = await fetch(`${baseUrl}/api/attendance`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        token: tok,
+        name: 'Half Day Worker',
+        punchType: 'lunch-out-time',
+        dayMode: 'full',
+        deviceId,
+        lat: 28.6139,
+        lng: 77.209,
+        accuracy: 10
+      })
+    });
+    assert.equal(extraPunch.status, 409);
+    const extraErr = await extraPunch.json();
+    assert.equal(extraErr.dayCompleted, true);
   });
 });

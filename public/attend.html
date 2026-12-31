@@ -54,17 +54,31 @@
           </div>
 
           <div class="field">
+            <label>Day Mode</label>
+            <div class="punch-grid" role="radiogroup" aria-label="Day Mode">
+              <label class="punch-option">
+                <input type="radio" name="dayMode" value="full" checked>
+                <span class="punch-box">Full Day (4 Punches)</span>
+              </label>
+              <label class="punch-option">
+                <input type="radio" name="dayMode" value="half">
+                <span class="punch-box">Half Day (In &amp; Out)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="field">
             <label>Select Attendance Type</label>
             <div class="punch-grid" role="radiogroup" aria-label="Attendance Type">
               <label class="punch-option">
                 <input type="radio" name="punchType" value="in-time">
                 <span class="punch-box">In Time</span>
               </label>
-              <label class="punch-option">
+              <label class="punch-option" data-lunch-option="true">
                 <input type="radio" name="punchType" value="lunch-out-time">
                 <span class="punch-box">Lunch Out Time</span>
               </label>
-              <label class="punch-option">
+              <label class="punch-option" data-lunch-option="true">
                 <input type="radio" name="punchType" value="lunch-in-time">
                 <span class="punch-box">Lunch In Time</span>
               </label>
@@ -128,6 +142,7 @@
       const REPORT_TOKENS_KEY = 'qr_attendance_report_tokens';
       const NAME_REGEX = /^[\p{L}\p{M} .'-]{2,60}$/u;
       const PUNCH_SEQUENCE = ['in-time', 'lunch-out-time', 'lunch-in-time', 'out-time'];
+      const HALF_DAY_SEQUENCE = ['in-time', 'out-time'];
       const PUNCH_LABELS = {
         'in-time': 'In Time',
         'out-time': 'Out Time',
@@ -156,6 +171,8 @@
       const nameSearchHint = document.getElementById('name-search-hint');
       const nameSelectEl = document.getElementById('name-select');
       const nameInput = document.getElementById('name-input');
+      const dayModeInputs = Array.from(document.querySelectorAll('input[name="dayMode"]'));
+      const lunchOptionEls = Array.from(document.querySelectorAll('[data-lunch-option="true"]'));
       const punchInputs = Array.from(document.querySelectorAll('input[name="punchType"]'));
       const submitBtn = document.getElementById('submit-btn');
       const seeReportBtn = document.getElementById('see-report-btn');
@@ -170,6 +187,8 @@
       let refineTimer = null;
       let useDropdown = false;
       let allEmployeeNames = [];
+      let dayMode = 'full';
+      let lastMarkedTypes = [];
 
       function getDeviceId() {
         let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -208,13 +227,54 @@
         brandLogoEl.classList.add('hidden');
       });
 
-      function applyPunchSequence(markedTypes, nextType) {
+      function getNextAllowedPunch(markedTypes, mode) {
         const markedSet = new Set(Array.isArray(markedTypes) ? markedTypes : []);
+        if (markedSet.has('out-time')) return null;
+        const hasLunch =
+          markedSet.has('lunch-out-time') || markedSet.has('lunch-in-time');
+        const seq = mode === 'half' && !hasLunch ? HALF_DAY_SEQUENCE : PUNCH_SEQUENCE;
+        return seq.find((type) => !markedSet.has(type)) || null;
+      }
+
+      function applyPunchSequence(markedTypes, nextType) {
+        lastMarkedTypes = Array.isArray(markedTypes) ? markedTypes.slice() : [];
+        const markedSet = new Set(lastMarkedTypes);
+        const hasLunch =
+          markedSet.has('lunch-out-time') || markedSet.has('lunch-in-time');
+        const halfDayOnlyCompleted =
+          markedSet.has('out-time') && !hasLunch;
+
+        if (hasLunch && dayMode === 'half') {
+          dayMode = 'full';
+        } else if (halfDayOnlyCompleted) {
+          dayMode = 'half';
+        }
+
+        const halfRadio = dayModeInputs.find((r) => r.value === 'half');
+        const fullRadio = dayModeInputs.find((r) => r.value === 'full');
+        if (halfRadio) {
+          halfRadio.disabled = hasLunch || markedSet.has('out-time');
+        }
+        if (fullRadio) {
+          fullRadio.disabled = markedSet.has('out-time');
+        }
+        for (const r of dayModeInputs) {
+          r.checked = r.value === dayMode;
+        }
+
+        const hideLunch = dayMode === 'half' && !hasLunch;
+        for (const el of lunchOptionEls) {
+          el.classList.toggle('hidden', hideLunch);
+        }
+
+        const effectiveNext =
+          nextType !== undefined ? nextType : getNextAllowedPunch(lastMarkedTypes, dayMode);
+
         for (const input of punchInputs) {
           const val = input.value;
           const box = input.nextElementSibling;
           const isDone = markedSet.has(val);
-          const isAllowed = Boolean(nextType) && val === nextType;
+          const isAllowed = Boolean(effectiveNext) && val === effectiveNext;
           input.disabled = !isAllowed;
           input.checked = isAllowed;
           if (box) {
@@ -345,7 +405,9 @@
             '&t=' +
             encodeURIComponent(token) +
             '&d=' +
-            encodeURIComponent(getDeviceId());
+            encodeURIComponent(getDeviceId()) +
+            '&mode=' +
+            encodeURIComponent(dayMode);
           const res = await fetch(statusUrl, { cache: 'no-store' });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
@@ -355,10 +417,17 @@
             return;
           }
           populateEmployeeDropdown(data.employees);
-          applyPunchSequence(data.markedTypes || [], data.nextType);
+          const marked = Array.isArray(data.markedTypes) ? data.markedTypes : [];
+          applyPunchSequence(marked, data.nextType);
           applyBranding(data.companyName, data.logoUrl);
           if (!data.nextType) {
-            showError('All 4 attendance punches have already been marked today.');
+            const hasLunch =
+              marked.includes('lunch-out-time') || marked.includes('lunch-in-time');
+            showError(
+              hasLunch
+                ? 'All 4 attendance punches have already been marked today.'
+                : 'Today\'s attendance has already been completed (Out Time marked).'
+            );
           }
         } catch (_err) {
           // Keep default first-step lock if status request fails temporarily
@@ -610,6 +679,16 @@
         }
       });
 
+      for (const radio of dayModeInputs) {
+        radio.addEventListener('change', () => {
+          if (!radio.checked) return;
+          dayMode = radio.value === 'half' ? 'half' : 'full';
+          showError('');
+          const next = getNextAllowedPunch(lastMarkedTypes, dayMode);
+          applyPunchSequence(lastMarkedTypes, next);
+        });
+      }
+
       for (const input of punchInputs) {
         input.addEventListener('change', () => {
           showError('');
@@ -638,6 +717,7 @@
               token,
               name: getEnteredName(),
               punchType,
+              dayMode,
               deviceId: getDeviceId(),
               lat: coords.lat,
               lng: coords.lng,
@@ -648,11 +728,16 @@
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
             if (Object.prototype.hasOwnProperty.call(data, 'expectedType')) {
+              const hasLunch =
+                lastMarkedTypes.includes('lunch-out-time') ||
+                lastMarkedTypes.includes('lunch-in-time');
+              const activeSeq =
+                dayMode === 'half' && !hasLunch ? HALF_DAY_SEQUENCE : PUNCH_SEQUENCE;
               const expectedIdx = data.expectedType
-                ? PUNCH_SEQUENCE.indexOf(data.expectedType)
-                : PUNCH_SEQUENCE.length;
+                ? activeSeq.indexOf(data.expectedType)
+                : activeSeq.length;
               const inferredMarked =
-                expectedIdx >= 0 ? PUNCH_SEQUENCE.slice(0, expectedIdx) : [];
+                expectedIdx >= 0 ? activeSeq.slice(0, expectedIdx) : [];
               applyPunchSequence(inferredMarked, data.expectedType);
             }
             showError(data.error || 'Could not mark attendance. Please try again.');

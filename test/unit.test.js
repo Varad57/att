@@ -22,6 +22,8 @@ const {
 } = require('../src/token');
 const {
   sanitizeForExcel,
+  formatDurationHm,
+  formatSignedDurationHm,
   exportRowsToBuffer,
   computeMonthlySummary,
   exportMonthlyWorkbookToBuffer
@@ -32,6 +34,7 @@ const { createSettingsStore } = require('../src/settings');
 const { createAuditStore } = require('../src/audit');
 const {
   PUNCH_SEQUENCE,
+  HALF_DAY_SEQUENCE,
   getNextRequiredPunchType,
   normalizeName,
   createAttendanceStore
@@ -422,8 +425,8 @@ describe('monthly holidays and employee working summary', () => {
 
     const rows = [
       // Varad Upadhye:
-      // 2026-12-01: in 10:15 (15m late), lunch-out 13:00, lunch-in 13:30 (early -> effective 14:00!), out 19:15
-      // worked = (13:00 - 10:15 = 165m) + (19:15 - 14:00 = 315m) = 480m (8.0h) -> Full Day (1), extra/less = 0
+      // 2026-12-01: in 10:15 (15m late), lunch-out 13:00, lunch-in 13:30 (30m break), out 19:15
+      // Pure worked (default lunchMinWindowMinutes = 0) = (13:00 - 10:15 = 165m) + (19:15 - 13:30 = 345m) = 510m (8h 30m) -> Full Day (1), extra/less = +30
       {
         date: '2026-12-01',
         time: '10:15:00',
@@ -472,7 +475,7 @@ describe('monthly holidays and employee working summary', () => {
         deviceId: 'd1',
         sessionId: 's1'
       },
-      // 2026-12-02: in 09:50 (0m late), out 14:20 (no lunch) -> 270m (4.5h, between 4-5h) -> Half Day (0.5), extra/less = -210
+      // 2026-12-02: in 09:50 (0m late), out 14:20 (no lunch) -> 270m (4h 30m, Half Day benchmark 240m) -> Half Day (0.5), extra/less = +30
       {
         date: '2026-12-02',
         time: '09:50:00',
@@ -562,6 +565,7 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(report.employees[0].lateCount, 0);
     assert.equal(report.employees[0].totalLateMinutes, 0);
     assert.equal(report.employees[0].totalExtraLessMinutes, 15);
+    assert.equal(report.employees[0].totalExtraLessFormatted, '+0h 15m (+15m)');
 
     assert.equal(report.employees[1].employeeName, 'Varad Upadhye');
     assert.equal(report.employees[1].fullDays, 1);
@@ -570,7 +574,8 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(report.employees[1].leaveDays, 24.5);
     assert.equal(report.employees[1].lateCount, 1);
     assert.equal(report.employees[1].totalLateMinutes, 15);
-    assert.equal(report.employees[1].totalExtraLessMinutes, -210);
+    assert.equal(report.employees[1].totalExtraLessMinutes, 60);
+    assert.equal(report.employees[1].totalExtraLessFormatted, '+1h 00m (+60m)');
 
     const buf = await exportMonthlyWorkbookToBuffer({
       monthStr: '2026-12',
@@ -585,11 +590,12 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(summaryWs.rowCount, 3);
     assert.equal(summaryWs.getRow(2).getCell(1).value, 'Ajay');
     assert.equal(summaryWs.getRow(2).getCell(8).value, 1);
-    assert.equal(summaryWs.getRow(2).getCell(13).value, 15);
+    assert.equal(summaryWs.getRow(2).getCell(13).value, '+0h 15m (+15m)');
     assert.equal(summaryWs.getRow(3).getCell(1).value, 'Varad Upadhye');
     assert.equal(summaryWs.getRow(3).getCell(8).value, 1.5);
     assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
     assert.equal(summaryWs.getRow(3).getCell(12).value, 15);
+    assert.equal(summaryWs.getRow(3).getCell(13).value, '+1h 00m (+60m)');
 
     const dailyWs = wb.getWorksheet('Daily Log');
     assert.ok(dailyWs);
@@ -601,32 +607,47 @@ describe('monthly holidays and employee working summary', () => {
     assert.equal(dailyWs.getRow(2).getCell(5).value, '14:15:00');
     assert.equal(dailyWs.getRow(2).getCell(6).value, '19:30:00');
     assert.equal(dailyWs.getRow(2).getCell(7).value, 0); // late
-    assert.equal(dailyWs.getRow(2).getCell(8).value, 8.25); // worked hrs
-    assert.equal(dailyWs.getRow(2).getCell(9).value, 15); // extra/less min
+    assert.equal(dailyWs.getRow(2).getCell(8).value, '8h 15m'); // worked formatted
+    assert.equal(dailyWs.getRow(2).getCell(9).value, '+0h 15m (+15m)'); // extra/less formatted
     assert.equal(dailyWs.getRow(2).getCell(10).value, 'Full Day');
     assert.equal(dailyWs.getRow(2).getCell(11).value, 1);
 
-    // Row 3: 2026-12-01 Varad Upadhye (came back early from lunch 13:30 -> counted 14:00)
+    // Row 3: 2026-12-01 Varad Upadhye (pure 30m lunch break -> 8h 30m)
     assert.equal(dailyWs.getRow(3).getCell(7).value, 15); // late min
-    assert.equal(dailyWs.getRow(3).getCell(8).value, 8); // worked hrs
-    assert.equal(dailyWs.getRow(3).getCell(9).value, 0); // extra/less min
+    assert.equal(dailyWs.getRow(3).getCell(8).value, '8h 30m');
+    assert.equal(dailyWs.getRow(3).getCell(9).value, '+0h 30m (+30m)');
 
-    // Row 4: 2026-12-02 Varad Upadhye (4.5h half day)
-    assert.equal(dailyWs.getRow(4).getCell(8).value, 4.5);
+    // Row 4: 2026-12-02 Varad Upadhye (4h 30m half day vs 240m benchmark)
+    assert.equal(dailyWs.getRow(4).getCell(8).value, '4h 30m');
+    assert.equal(dailyWs.getRow(4).getCell(9).value, '+0h 30m (+30m)');
     assert.equal(dailyWs.getRow(4).getCell(10).value, 'Half Day');
     assert.equal(dailyWs.getRow(4).getCell(11).value, 0.5);
 
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
     assert.equal(wb.getWorksheet('Attendance').rowCount, 11);
+
+    // Verify optional min lunch window override (e.g. 60m) still clamps early return
+    const clampedReport = computeMonthlySummary({
+      monthStr: '2026-12',
+      daysInMonth: 31,
+      rows,
+      holidays,
+      rules: { lunchMinWindowMinutes: 60 }
+    });
+    assert.equal(clampedReport.employees[1].totalExtraLessMinutes, 30); // 0 on Dec 1 + 30 on Dec 2
+    assert.equal(formatDurationHm(495), '8h 15m');
+    assert.equal(formatSignedDurationHm(0), '0h 00m (0m)');
+    assert.equal(formatSignedDurationHm(-20), '-0h 20m (-20m)');
   });
 
-  it('computes strict sequential punch order', () => {
+  it('computes strict sequential punch order for Full Day and Half Day modes', () => {
     assert.deepEqual(PUNCH_SEQUENCE, [
       'in-time',
       'lunch-out-time',
       'lunch-in-time',
       'out-time'
     ]);
+    assert.deepEqual(HALF_DAY_SEQUENCE, ['in-time', 'out-time']);
     assert.equal(getNextRequiredPunchType([]), 'in-time');
     assert.equal(getNextRequiredPunchType(['in-time']), 'lunch-out-time');
     assert.equal(getNextRequiredPunchType(['in-time', 'lunch-out-time']), 'lunch-in-time');
@@ -635,6 +656,17 @@ describe('monthly holidays and employee working summary', () => {
       'out-time'
     );
     assert.equal(getNextRequiredPunchType(PUNCH_SEQUENCE), null);
+
+    // Half Day mode allows In -> Out directly, and completes day after Out Time
+    assert.equal(getNextRequiredPunchType([], 'half'), 'in-time');
+    assert.equal(getNextRequiredPunchType(['in-time'], 'half'), 'out-time');
+    assert.equal(getNextRequiredPunchType(['in-time', 'out-time'], 'half'), null);
+    assert.equal(getNextRequiredPunchType(['in-time', 'out-time'], 'full'), null);
+    // Once a lunch punch is marked, Half Day cannot skip remaining lunch sequence
+    assert.equal(
+      getNextRequiredPunchType(['in-time', 'lunch-out-time'], 'half'),
+      'lunch-in-time'
+    );
   });
 
   it('counts 4 to 5 hours as half day and rejects hours outside 4-5h and <8h', () => {
@@ -667,11 +699,14 @@ describe('monthly holidays and employee working summary', () => {
     const byName = new Map(summary.employees.map((e) => [e.employeeName, e]));
     assert.equal(byName.get('Exact Four').halfDays, 1);
     assert.equal(byName.get('Exact Four').totalWorkingDays, 0.5);
+    assert.equal(byName.get('Exact Four').totalExtraLessMinutes, 0);
     assert.equal(byName.get('Exact Five').halfDays, 1);
     assert.equal(byName.get('Exact Five').totalWorkingDays, 0.5);
+    assert.equal(byName.get('Exact Five').totalExtraLessMinutes, 60);
     assert.equal(byName.get('Six Hours').halfDays, 0);
     assert.equal(byName.get('Six Hours').incompleteDays, 1);
     assert.equal(byName.get('Six Hours').totalWorkingDays, 0);
+    assert.equal(byName.get('Six Hours').totalExtraLessMinutes, 0);
     assert.equal(byName.get('Seven Fifteen').fullDays, 0);
     assert.equal(byName.get('Seven Fifteen').incompleteDays, 1);
     assert.equal(byName.get('Seven Thirty').fullDays, 1);

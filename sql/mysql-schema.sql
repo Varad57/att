@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS company_settings (
   company_name VARCHAR(120) NOT NULL,
   logo_url VARCHAR(500) NOT NULL DEFAULT '',
   expected_in_time VARCHAR(5) NOT NULL DEFAULT '10:00',
-  lunch_min_window_min INT NOT NULL DEFAULT 60,
+  lunch_min_window_min INT NOT NULL DEFAULT 0,
   standard_shift_min INT NOT NULL DEFAULT 480,
   full_day_min_min INT NOT NULL DEFAULT 450,
   half_day_min_min INT NOT NULL DEFAULT 240,
