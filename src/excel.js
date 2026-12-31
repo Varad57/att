@@ -41,7 +41,6 @@ const DAILY_LOG_COLUMNS = [
   { header: 'Lunch Out Time', key: 'lunchOutTime', width: 15 },
   { header: 'Lunch In Time', key: 'lunchInTime', width: 15 },
   { header: 'Out Time', key: 'outTime', width: 12 },
-  { header: 'Late (min)', key: 'lateMinutes', width: 12 },
   { header: 'Worked Time', key: 'workedFormatted', width: 14 },
   { header: 'Extra / Less', key: 'extraLessFormatted', width: 18 },
   { header: 'Day Status', key: 'dayStatus', width: 14 },
@@ -59,8 +58,6 @@ const SUMMARY_COLUMNS = [
   { header: 'Total Working Days', key: 'totalWorkingDays', width: 20 },
   { header: 'Incomplete Days', key: 'incompleteDays', width: 18 },
   { header: 'Leave', key: 'leaveDays', width: 12 },
-  { header: 'Late Count', key: 'lateCount', width: 13 },
-  { header: 'Total Late (min)', key: 'totalLateMinutes', width: 16 },
   { header: 'Extra / Less', key: 'totalExtraLessFormatted', width: 20 }
 ];
 
@@ -269,8 +266,6 @@ function buildDailyAttendanceRecords(rows, rules) {
     const lunchInMin = parseTimeToMinutes(lunchInTime);
     const outMin = parseTimeToMinutes(outTime);
 
-    const lateMinutes = inMin !== null ? Math.max(0, inMin - shift.expectedInMinutes) : 0;
-
     let workedMinutes = null;
     if (inMin !== null && lunchOutMin !== null && lunchInMin !== null && outMin !== null) {
       const morningMin = Math.max(0, lunchOutMin - inMin);
@@ -314,7 +309,6 @@ function buildDailyAttendanceRecords(rows, rules) {
       lunchOutTime,
       lunchInTime,
       outTime,
-      lateMinutes,
       workedMinutes: totalWorkedMinutes,
       workedHours,
       workedFormatted: formatDurationHm(totalWorkedMinutes),
@@ -335,9 +329,16 @@ function buildDailyAttendanceRecords(rows, rules) {
 }
 
 /**
- * Compute per-employee monthly summary using daily worked hours, late counts, and extra/less minutes.
+ * Compute per-employee monthly summary using daily worked hours and extra/less minutes.
  */
-function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules }) {
+function computeMonthlySummary({
+  monthStr,
+  daysInMonth,
+  rows,
+  holidays,
+  rules,
+  registeredEmployees
+}) {
   const holidayDates = new Set((holidays || []).map((h) => h.date));
   const holidaysCount = holidayDates.size;
   const allocatedWorkingDays = Math.max(0, daysInMonth - holidaysCount);
@@ -353,8 +354,6 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
         fullDays: 0,
         halfDays: 0,
         incompleteDays: 0,
-        lateCount: 0,
-        totalLateMinutes: 0,
         totalExtraLessMinutes: 0
       };
       byEmployee.set(rec.employeeKey, emp);
@@ -368,14 +367,23 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
       emp.incompleteDays += 1;
     }
 
-    if (rec.lateMinutes > 0) {
-      emp.lateCount += 1;
-      emp.totalLateMinutes += rec.lateMinutes;
-    }
-
     if (rec.dayCredit === 1 || rec.dayCredit === 0.5) {
       emp.totalExtraLessMinutes += rec.extraLessMinutes;
     }
+  }
+
+  for (const reg of registeredEmployees || []) {
+    const rawName = typeof reg === 'string' ? reg : reg && (reg.displayName || reg.name);
+    const displayName = sanitizeForExcel(String(rawName || '').replace(/^'/, '').trim());
+    const key = (reg && reg.nameKey) || normalizeEmployeeKey(displayName);
+    if (!key || !displayName || byEmployee.has(key)) continue;
+    byEmployee.set(key, {
+      employeeName: displayName,
+      fullDays: 0,
+      halfDays: 0,
+      incompleteDays: 0,
+      totalExtraLessMinutes: 0
+    });
   }
 
   const employees = Array.from(byEmployee.values())
@@ -394,8 +402,6 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
         totalWorkingDays,
         incompleteDays: emp.incompleteDays,
         leaveDays,
-        lateCount: emp.lateCount,
-        totalLateMinutes: emp.totalLateMinutes,
         totalExtraLessMinutes: emp.totalExtraLessMinutes,
         totalExtraLessFormatted: formatSignedDurationHm(emp.totalExtraLessMinutes)
       };
@@ -413,7 +419,7 @@ function computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules })
 
 function addDailyLogWorksheet(workbook, dailyRecords) {
   const sheet = workbook.addWorksheet(DAILY_LOG_SHEET);
-  configureWorksheet(sheet, DAILY_LOG_COLUMNS, 'K');
+  configureWorksheet(sheet, DAILY_LOG_COLUMNS, 'J');
   for (const rec of dailyRecords) {
     sheet.addRow({
       date: rec.date,
@@ -422,7 +428,6 @@ function addDailyLogWorksheet(workbook, dailyRecords) {
       lunchOutTime: rec.lunchOutTime,
       lunchInTime: rec.lunchInTime,
       outTime: rec.outTime,
-      lateMinutes: rec.lateMinutes,
       workedHours: rec.workedFormatted,
       workedFormatted: rec.workedFormatted,
       extraLessMinutes: rec.extraLessFormatted,
@@ -464,12 +469,28 @@ function buildWorkbookFromRows(rows, options = {}) {
   return workbook;
 }
 
-function buildMonthlyWorkbook({ monthStr, daysInMonth, rows, holidays, punchType, rules, companyName }) {
+function buildMonthlyWorkbook({
+  monthStr,
+  daysInMonth,
+  rows,
+  holidays,
+  punchType,
+  rules,
+  companyName,
+  registeredEmployees
+}) {
   const workbook = new ExcelJS.Workbook();
-  const report = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules });
+  const report = computeMonthlySummary({
+    monthStr,
+    daysInMonth,
+    rows,
+    holidays,
+    rules,
+    registeredEmployees
+  });
 
   const summarySheet = workbook.addWorksheet(MONTHLY_SUMMARY_SHEET);
-  configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'M');
+  configureWorksheet(summarySheet, SUMMARY_COLUMNS, 'K');
   for (const item of report.employees) {
     summarySheet.addRow(item);
   }

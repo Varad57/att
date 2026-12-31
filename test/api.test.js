@@ -849,14 +849,11 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(holData.employees[0].fullDays, 1);
     assert.equal(holData.employees[0].halfDays, 0);
     assert.equal(holData.employees[0].totalWorkingDays, 1);
-    assert.equal(holData.employees[0].lateCount, 0);
     assert.equal(holData.employees[0].leaveDays, 25);
     assert.equal(holData.employees[1].employeeName, 'Rohan Verma');
     assert.equal(holData.employees[1].fullDays, 0);
     assert.equal(holData.employees[1].halfDays, 1);
     assert.equal(holData.employees[1].totalWorkingDays, 0.5);
-    assert.equal(holData.employees[1].lateCount, 1);
-    assert.equal(holData.employees[1].totalLateMinutes, 30);
     assert.equal(holData.employees[1].totalExtraLessMinutes, 30);
     assert.equal(holData.employees[1].totalExtraLessFormatted, '+0h 30m (+30m)');
     assert.equal(holData.employees[1].leaveDays, 25.5);
@@ -880,9 +877,7 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(summaryWs.getRow(2).getCell(10).value, 25);
     assert.equal(summaryWs.getRow(3).getCell(1).value, 'Rohan Verma');
     assert.equal(summaryWs.getRow(3).getCell(8).value, 0.5);
-    assert.equal(summaryWs.getRow(3).getCell(11).value, 1);
-    assert.equal(summaryWs.getRow(3).getCell(12).value, 30);
-    assert.equal(summaryWs.getRow(3).getCell(13).value, '+0h 30m (+30m)');
+    assert.equal(summaryWs.getRow(3).getCell(11).value, '+0h 30m (+30m)');
     assert.ok(wb.getWorksheet('Daily Log'));
     assert.equal(wb.getWorksheet('Daily Log').rowCount, 3);
     assert.equal(wb.getWorksheet('Holidays').rowCount, 6);
@@ -1531,5 +1526,47 @@ describe('QR and attendance API (MySQL-backed)', () => {
     assert.equal(extraPunch.status, 409);
     const extraErr = await extraPunch.json();
     assert.equal(extraErr.dayCompleted, true);
+  });
+
+  it('includes registered employees with zero monthly punches in Admin Monthly Report and Excel export', async () => {
+    const { cookie } = await loginAdmin(baseUrl);
+    await fetch(`${baseUrl}/api/admin/holidays/sundays`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ month: '2026-12' })
+    });
+    const addRes = await fetch(`${baseUrl}/api/admin/employees`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ names: 'On Leave Employee' })
+    });
+    assert.equal(addRes.status, 201);
+
+    const holRes = await fetch(`${baseUrl}/api/admin/holidays?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(holRes.status, 200);
+    const holJson = await holRes.json();
+    assert.equal(holJson.allocatedWorkingDays, 27);
+    const zeroEmp = holJson.employees.find((e) => e.employeeName === 'On Leave Employee');
+    assert.ok(zeroEmp);
+    assert.equal(zeroEmp.fullDays, 0);
+    assert.equal(zeroEmp.halfDays, 0);
+    assert.equal(zeroEmp.totalWorkingDays, 0);
+    assert.equal(zeroEmp.leaveDays, 27);
+    assert.equal(zeroEmp.totalExtraLessFormatted, '0h 00m (0m)');
+
+    const expRes = await fetch(`${baseUrl}/api/admin/export?month=2026-12`, {
+      headers: { cookie }
+    });
+    assert.equal(expRes.status, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await expRes.arrayBuffer()));
+    const summaryWs = wb.getWorksheet('Monthly Summary');
+    assert.ok(summaryWs);
+    assert.equal(summaryWs.getRow(2).getCell(1).value, 'On Leave Employee');
+    assert.equal(summaryWs.getRow(2).getCell(8).value, 0);
+    assert.equal(summaryWs.getRow(2).getCell(10).value, 27);
+    assert.equal(summaryWs.getRow(2).getCell(11).value, '0h 00m (0m)');
   });
 });

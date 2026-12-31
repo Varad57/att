@@ -255,7 +255,14 @@ function createAttendanceStore(db, timezone) {
     return exportRowsToBuffer(rows, { punchType, rules, companyName });
   }
 
-  async function exportMonthlyBuffer({ month, holidays, punchType, rules, companyName } = {}) {
+  async function exportMonthlyBuffer({
+    month,
+    holidays,
+    punchType,
+    rules,
+    companyName,
+    registeredEmployees
+  } = {}) {
     const { monthStr, daysInMonth } = getMonthRange(month);
     const rows = await getRows({ month: monthStr, punchType });
     return exportMonthlyWorkbookToBuffer({
@@ -265,7 +272,8 @@ function createAttendanceStore(db, timezone) {
       holidays: holidays || [],
       punchType,
       rules,
-      companyName
+      companyName,
+      registeredEmployees
     });
   }
 

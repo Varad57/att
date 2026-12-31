@@ -764,12 +764,20 @@ function createApp(config, services, options = {}) {
       }
 
       const { monthStr, daysInMonth } = getMonthRange(month);
-      const [holidays, rows, rules] = await Promise.all([
+      const [holidays, rows, rules, registeredEmployees] = await Promise.all([
         holidayStore.listByMonth(monthStr),
         attendanceStore.getRows({ month: monthStr }),
-        settingsStore ? settingsStore.getSettings() : Promise.resolve(null)
+        settingsStore ? settingsStore.getSettings() : Promise.resolve(null),
+        employeeStore ? employeeStore.listEmployees() : Promise.resolve([])
       ]);
-      const summary = computeMonthlySummary({ monthStr, daysInMonth, rows, holidays, rules });
+      const summary = computeMonthlySummary({
+        monthStr,
+        daysInMonth,
+        rows,
+        holidays,
+        rules,
+        registeredEmployees
+      });
 
       return res.json({
         month: monthStr,
@@ -1081,9 +1089,8 @@ function createApp(config, services, options = {}) {
         totalWorkingDays: 0,
         incompleteDays: 0,
         leaveDays: report.allocatedWorkingDays,
-        lateCount: 0,
-        totalLateMinutes: 0,
-        totalExtraLessMinutes: 0
+        totalExtraLessMinutes: 0,
+        totalExtraLessFormatted: '0h 00m (0m)'
       };
 
       return res.json({
@@ -1128,13 +1135,17 @@ function createApp(config, services, options = {}) {
       let buffer;
       let filename;
       if (month && !date) {
-        const holidays = holidayStore ? await holidayStore.listByMonth(month) : [];
+        const [holidays, registeredEmployees] = await Promise.all([
+          holidayStore ? holidayStore.listByMonth(month) : Promise.resolve([]),
+          employeeStore ? employeeStore.listEmployees() : Promise.resolve([])
+        ]);
         buffer = await attendanceStore.exportMonthlyBuffer({
           month,
           holidays,
           punchType: type || undefined,
           rules: settings,
-          companyName: settings.companyName
+          companyName: settings.companyName,
+          registeredEmployees
         });
         filename = type ? `attendance-${month}-${type}.xlsx` : `attendance-${month}.xlsx`;
       } else {
